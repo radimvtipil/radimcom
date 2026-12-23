@@ -1,4 +1,4 @@
-use crate::blueprint::{AcuUpgrade, UnitKind};
+use crate::blueprint::{AcuUpgrade, SacuPreset, UnitKind};
 use crate::fixed::Vec2Fx;
 use serde::{Deserialize, Serialize};
 
@@ -210,6 +210,11 @@ pub enum CommandKind {
     UpgradeAcu {
         acu: EntityId,
         upgrade: AcuUpgrade,
+    },
+    /// Install a specialization preset on one or more T3 SACUs (RAS Eco, Combat+Shield, or Rapid Engineer).
+    UpgradeSacu {
+        sacus: Vec<EntityId>,
+        preset: SacuPreset,
     },
     /// Launch a Strategic Nuclear Missile from loaded T3 Nuke Silos at any map coordinate!
     LaunchNuke {

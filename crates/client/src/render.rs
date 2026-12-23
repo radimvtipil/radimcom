@@ -35,8 +35,9 @@ use sim_core::{
     AcuUpgrade, AdjacencyKind, AiDifficulty, AiPersonality, BeamKind, BiomeTheme, CommandKind,
     DepositKind, EntityId, ExplosionEvent, Faction, GameMode, GameMods, IntelState, MapPreset,
     PlayerCommand, ProjectileKind, PropKind, ReclaimPopupEvent, RenderProjectile, RenderUnit,
-    ReplayLog, SimWorld, SkirmishAi, SurvivalState, TacticalAlertEvent, TacticalAlertKind, TeamId,
-    UnitKind, Vec2Fx, WeaponFireEvent, DEFAULT_MAP_SIZE_M, MAX_PLAYERS, SIM_HZ,
+    ReplayLog, SacuPreset, SimWorld, SkirmishAi, SurvivalState, TacticalAlertEvent,
+    TacticalAlertKind, TeamId, UnitKind, Vec2Fx, WeaponFireEvent, DEFAULT_MAP_SIZE_M, MAX_PLAYERS,
+    SIM_HZ,
 };
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -769,6 +770,10 @@ impl SimRunner {
 
     pub fn issue_upgrade_acu(&mut self, acu: EntityId, upgrade: AcuUpgrade) {
         self.enqueue_player_cmd(CommandKind::UpgradeAcu { acu, upgrade });
+    }
+
+    pub fn issue_upgrade_sacu(&mut self, sacus: Vec<EntityId>, preset: SacuPreset) {
+        self.enqueue_player_cmd(CommandKind::UpgradeSacu { sacus, preset });
     }
 
     pub fn issue_launch_nuke(&mut self, silos: Vec<EntityId>, target: Vec2) {

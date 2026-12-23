@@ -263,6 +263,86 @@ impl AcuUpgrade {
     }
 }
 
+/// Classic SupCom Support Armored Command Unit (SACU) Specialization Presets!
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum SacuPreset {
+    /// Resource Allocation System: generates +12 Mass/s & +1,000 Energy/s passively!
+    RasEconomy = 0,
+    /// Heavy Combat Shield + Overclocked Plasma Cannon (+65% dmg, 210m range, 9000 HP shield).
+    CombatShield = 1,
+    /// Rapid Engineering Drone Suite (80 BP, 120m build range for rapid T4 construction!).
+    RapidEngineer = 2,
+}
+
+impl SacuPreset {
+    pub const ALL: [SacuPreset; 3] = [
+        SacuPreset::RasEconomy,
+        SacuPreset::CombatShield,
+        SacuPreset::RapidEngineer,
+    ];
+
+    pub const fn bit(self) -> u8 {
+        1u8 << (self as u8)
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            SacuPreset::RasEconomy => "RAS Resource Preset",
+            SacuPreset::CombatShield => "Heavy Combat + Shield Preset",
+            SacuPreset::RapidEngineer => "Rapid Engineer Preset",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            SacuPreset::RasEconomy => "RAS Eco",
+            SacuPreset::CombatShield => "Shield+Gun",
+            SacuPreset::RapidEngineer => "Eng Suite",
+        }
+    }
+
+    pub const fn button_label(self) -> &'static str {
+        match self {
+            SacuPreset::RasEconomy => "[H] RAS Eco 1100M",
+            SacuPreset::CombatShield => "[J] Shield+Gun 1200M",
+            SacuPreset::RapidEngineer => "[K] Eng Suite 900M",
+        }
+    }
+
+    pub const fn mass_cost(self) -> i32 {
+        match self {
+            SacuPreset::RasEconomy => 1100,
+            SacuPreset::CombatShield => 1200,
+            SacuPreset::RapidEngineer => 900,
+        }
+    }
+
+    pub const fn energy_cost(self) -> i32 {
+        match self {
+            SacuPreset::RasEconomy => 24000,
+            SacuPreset::CombatShield => 22000,
+            SacuPreset::RapidEngineer => 16000,
+        }
+    }
+
+    pub const fn build_time(self) -> i32 {
+        match self {
+            SacuPreset::RasEconomy => 1400,
+            SacuPreset::CombatShield => 1500,
+            SacuPreset::RapidEngineer => 1100,
+        }
+    }
+
+    pub const fn description(self) -> &'static str {
+        match self {
+            SacuPreset::RasEconomy => "Resource Allocation System: +12 M/s & +1,000 E/s passive eco income!",
+            SacuPreset::CombatShield => "9,000 HP 38m Shield Dome (140 E/s) + +65% cannon dmg & 210m range!",
+            SacuPreset::RapidEngineer => "Engineering Drone Suite: 80 Build Power (2x) & 120m build range!",
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProjectileKind {
     Plasma,

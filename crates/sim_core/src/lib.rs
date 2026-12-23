@@ -14,7 +14,8 @@ pub mod world;
 
 pub use ai::{AiDifficulty, AiPersonality, SkirmishAi};
 pub use blueprint::{
-    AcuUpgrade, Faction, ProjectileKind, TargetLayer, UnitBlueprint, UnitKind, WeaponBlueprint,
+    AcuUpgrade, Faction, ProjectileKind, SacuPreset, TargetLayer, UnitBlueprint, UnitKind,
+    WeaponBlueprint,
 };
 pub use combat::{
     ExplosionEvent, Projectile, ReclaimPopupEvent, RenderProjectile, TacticalAlertEvent,

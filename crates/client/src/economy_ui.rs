@@ -9,8 +9,8 @@ use crate::selection::{CommandMode, SelectionState};
 use bevy::pbr::NotShadowCaster;
 use bevy::prelude::*;
 use sim_core::{
-    adjacency_link_spec, AcuUpgrade, AdjacencyKind, DepositKind, EntityId, Faction, UnitKind,
-    Vec2Fx, WATER_LEVEL_M_F32,
+    adjacency_link_spec, AcuUpgrade, AdjacencyKind, DepositKind, EntityId, Faction, SacuPreset,
+    UnitKind, Vec2Fx, WATER_LEVEL_M_F32,
 };
 
 /// Classic SupCom one-click Base Build Templates (`[TMPL]` tab for ACUs & Engineers).
@@ -256,6 +256,8 @@ pub struct BuildPlacementState {
     pub hovered_slot: Option<usize>,
     /// Currently hovered ACU Upgrade button for live Enhancement Tooltip.
     pub hovered_acu_upgrade: Option<AcuUpgrade>,
+    /// Currently hovered SACU Preset button for live Specialization Tooltip.
+    pub hovered_sacu_preset: Option<SacuPreset>,
 }
 
 #[derive(Component)]
@@ -298,6 +300,15 @@ pub struct AcuUpgradeButton(pub AcuUpgrade);
 
 #[derive(Component)]
 pub struct AcuUpgradeLabel(pub AcuUpgrade);
+
+#[derive(Component)]
+pub struct SacuPresetRow;
+
+#[derive(Component)]
+pub struct SacuPresetButton(pub SacuPreset);
+
+#[derive(Component)]
+pub struct SacuPresetLabel(pub SacuPreset);
 
 #[derive(Component)]
 pub struct BuildTierTabRow;
@@ -450,6 +461,44 @@ pub fn setup_economy_hud(mut commands: Commands) {
                                 },
                                 TextColor(Color::srgb(1.0, 0.92, 0.68)),
                                 AcuUpgradeLabel(upgrade),
+                            ));
+                        });
+                    }
+                });
+
+            // Dedicated SACU Specialization Preset strip (visible when T3 SACUs are selected!).
+            parent
+                .spawn((
+                    Node {
+                        display: Display::None,
+                        flex_direction: FlexDirection::Row,
+                        column_gap: Val::Px(6.0),
+                        ..default()
+                    },
+                    SacuPresetRow,
+                ))
+                .with_children(|row| {
+                    for preset in SacuPreset::ALL {
+                        row.spawn((
+                            Button,
+                            Node {
+                                padding: UiRect::axes(Val::Px(9.0), Val::Px(4.0)),
+                                border: UiRect::all(Val::Px(1.2)),
+                                ..default()
+                            },
+                            BackgroundColor(Color::srgba(0.08, 0.14, 0.22, 0.94)),
+                            BorderColor(Color::srgba(0.36, 0.88, 1.0, 0.85)),
+                            SacuPresetButton(preset),
+                        ))
+                        .with_children(|btn| {
+                            btn.spawn((
+                                Text::new(preset.button_label()),
+                                TextFont {
+                                    font_size: 12.0,
+                                    ..default()
+                                },
+                                TextColor(Color::srgb(0.82, 0.96, 1.0)),
+                                SacuPresetLabel(preset),
                             ));
                         });
                     }
@@ -1096,6 +1145,7 @@ fn command_button_label(slot: usize, kind: UnitKind, faction: Faction) -> String
 }
 
 /// Handle clickable HUD command buttons, Tier Tabs (`[Z]` / click), build hotkeys (1-0), factory hotkeys, and ghost placement.
+#[allow(clippy::too_many_arguments)]
 pub fn handle_build_and_factory_input(
     lobby: Res<LobbyState>,
     pause: Res<PauseMenuState>,
@@ -1114,6 +1164,7 @@ pub fn handle_build_and_factory_input(
         (
             With<Button>,
             Without<AcuUpgradeButton>,
+            Without<SacuPresetButton>,
             Without<BuildTierTabButton>,
         ),
     >,
@@ -1122,6 +1173,16 @@ pub fn handle_build_and_factory_input(
         (
             With<Button>,
             Without<CommandButtonSlot>,
+            Without<SacuPresetButton>,
+            Without<BuildTierTabButton>,
+        ),
+    >,
+    mut sacu_btn_q: Query<
+        (&Interaction, &SacuPresetButton, &mut BackgroundColor),
+        (
+            With<Button>,
+            Without<CommandButtonSlot>,
+            Without<AcuUpgradeButton>,
             Without<BuildTierTabButton>,
         ),
     >,
@@ -1131,6 +1192,7 @@ pub fn handle_build_and_factory_input(
             With<Button>,
             Without<CommandButtonSlot>,
             Without<AcuUpgradeButton>,
+            Without<SacuPresetButton>,
         ),
     >,
 ) {
@@ -1145,6 +1207,7 @@ pub fn handle_build_and_factory_input(
         build_state.pointer_over_hud = false;
         build_state.hovered_slot = None;
         build_state.hovered_acu_upgrade = None;
+        build_state.hovered_sacu_preset = None;
         return;
     }
     let builders = selected_builders(&runner, &sel);
@@ -1152,12 +1215,14 @@ pub fn handle_build_and_factory_input(
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
 
-    // Process clickable HUD buttons, Tier Tabs & ACU Enhancement buttons + track hovered tooltip target!
+    // Process clickable HUD buttons, Tier Tabs, ACU Enhancement & SACU Preset buttons + track hovered tooltip target!
     let mut clicked_slot: Option<usize> = None;
     let mut clicked_acu_upgrade: Option<AcuUpgrade> = None;
+    let mut clicked_sacu_preset: Option<SacuPreset> = None;
     let mut clicked_tab: Option<BuildTierTab> = None;
     let mut hovered_slot: Option<usize> = None;
     let mut hovered_acu_upgrade: Option<AcuUpgrade> = None;
+    let mut hovered_sacu_preset: Option<SacuPreset> = None;
     let mut any_hovered = false;
     for (interaction, slot, mut bg) in btn_q.iter_mut() {
         match *interaction {
@@ -1199,6 +1264,26 @@ pub fn handle_build_and_factory_input(
             }
         }
     }
+    for (interaction, preset_btn, mut bg) in sacu_btn_q.iter_mut() {
+        match *interaction {
+            Interaction::Pressed => {
+                any_hovered = true;
+                hovered_sacu_preset = Some(preset_btn.0);
+                *bg = BackgroundColor(Color::srgba(0.16, 0.42, 0.62, 0.98));
+                if mouse_buttons.just_pressed(MouseButton::Left) {
+                    clicked_sacu_preset = Some(preset_btn.0);
+                }
+            }
+            Interaction::Hovered => {
+                any_hovered = true;
+                hovered_sacu_preset = Some(preset_btn.0);
+                *bg = BackgroundColor(Color::srgba(0.12, 0.28, 0.44, 0.96));
+            }
+            Interaction::None => {
+                *bg = BackgroundColor(Color::srgba(0.08, 0.14, 0.22, 0.94));
+            }
+        }
+    }
     for (interaction, tab_btn, mut bg) in tab_btn_q.iter_mut() {
         let is_active = build_state.active_tab == tab_btn.0;
         match *interaction {
@@ -1225,6 +1310,7 @@ pub fn handle_build_and_factory_input(
     build_state.pointer_over_hud = any_hovered;
     build_state.hovered_slot = hovered_slot;
     build_state.hovered_acu_upgrade = hovered_acu_upgrade;
+    build_state.hovered_sacu_preset = hovered_sacu_preset;
 
     // Synchronize active Tier Tab when selection context or unlocked max tier changes!
     let (ctx_kind, max_tier) = if !builders.is_empty() {
@@ -1302,6 +1388,33 @@ pub fn handle_build_and_factory_input(
         };
         if let Some(up) = clicked_acu_upgrade.or(hotkey_up) {
             runner.issue_upgrade_acu(acu_id, up);
+            audio.play_ui(SfxKind::UiClick, 0.36);
+        }
+    }
+
+    // SACU Specialization Presets: [H] RAS Eco, [J] Combat+Shield, [K] Rapid Engineer!
+    let selected_sacus: Vec<EntityId> = runner
+        .snapshot
+        .iter()
+        .filter(|u| u.team == 0 && sel.selected.contains(&u.id) && u.kind == UnitKind::Sacu)
+        .map(|u| u.id)
+        .collect();
+    if !selected_sacus.is_empty() {
+        let hotkey_preset = if selected_acu_id.is_none() && !ctrl {
+            if keys.just_pressed(KeyCode::KeyH) {
+                Some(SacuPreset::RasEconomy)
+            } else if keys.just_pressed(KeyCode::KeyJ) {
+                Some(SacuPreset::CombatShield)
+            } else if keys.just_pressed(KeyCode::KeyK) {
+                Some(SacuPreset::RapidEngineer)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(preset) = clicked_sacu_preset.or(hotkey_preset) {
+            runner.issue_upgrade_sacu(selected_sacus, preset);
             audio.play_ui(SfxKind::UiClick, 0.36);
         }
     }
@@ -2921,66 +3034,33 @@ fn format_blueprint_tooltip(kind: UnitKind, faction: Faction, active_bp: Option<
     lines.join("\n")
 }
 
-/// Update the ACU Commander Enhancement bar (`[H]/[J]/[K]`), live Hover Tooltip, Unit Inspector, & T4/Nuke Tracker!
+/// Update the ACU Enhancement strip, SACU Preset strip, live Hover Tooltip, Unit Inspector, & T4/Nuke Tracker!
 #[allow(clippy::too_many_arguments)]
 pub fn update_inspector_and_acu_upgrade_hud(
     lobby: Res<LobbyState>,
     runner: Res<SimRunner>,
     sel: Res<SelectionState>,
     build_state: Res<BuildPlacementState>,
-    mut acu_row_q: Query<
-        &mut Node,
-        (
-            With<AcuUpgradeRow>,
-            Without<InspectorPanelNode>,
-            Without<StrategicTrackerNode>,
-        ),
-    >,
-    mut acu_btn_q: Query<(&AcuUpgradeButton, &mut BorderColor)>,
-    mut acu_lbl_q: Query<
-        (&AcuUpgradeLabel, &mut Text),
-        (Without<InspectorPanelText>, Without<StrategicTrackerText>),
-    >,
-    mut insp_node_q: Query<
-        &mut Node,
-        (
-            With<InspectorPanelNode>,
-            Without<AcuUpgradeRow>,
-            Without<StrategicTrackerNode>,
-        ),
-    >,
-    mut insp_text_q: Query<
-        &mut Text,
-        (
-            With<InspectorPanelText>,
-            Without<AcuUpgradeLabel>,
-            Without<StrategicTrackerText>,
-        ),
-    >,
-    mut track_node_q: Query<
-        &mut Node,
-        (
-            With<StrategicTrackerNode>,
-            Without<AcuUpgradeRow>,
-            Without<InspectorPanelNode>,
-        ),
-    >,
-    mut track_text_q: Query<
-        &mut Text,
-        (
-            With<StrategicTrackerText>,
-            Without<AcuUpgradeLabel>,
-            Without<InspectorPanelText>,
-        ),
-    >,
+    mut row_nodes: ParamSet<(
+        Query<&mut Node, With<AcuUpgradeRow>>,
+        Query<&mut Node, With<SacuPresetRow>>,
+        Query<&mut Node, With<InspectorPanelNode>>,
+        Query<&mut Node, With<StrategicTrackerNode>>,
+    )>,
+    mut acu_btn_q: Query<(&AcuUpgradeButton, &mut BorderColor), Without<SacuPresetButton>>,
+    mut sacu_btn_q: Query<(&SacuPresetButton, &mut BorderColor), Without<AcuUpgradeButton>>,
+    mut texts: ParamSet<(
+        Query<(&AcuUpgradeLabel, &mut Text)>,
+        Query<(&SacuPresetLabel, &mut Text)>,
+        Query<&mut Text, With<InspectorPanelText>>,
+        Query<&mut Text, With<StrategicTrackerText>>,
+    )>,
 ) {
     // 0. Sync Live T4 Experimental & Strategic Nuke Construction Tracker (also visible in Spectator mode!).
-    if let (Ok(mut t_node), Ok(mut t_text)) =
-        (track_node_q.get_single_mut(), track_text_q.get_single_mut())
     {
-        if lobby.in_lobby {
-            t_node.display = Display::None;
-        } else {
+        let mut tracker_show = false;
+        let mut tracker_str = String::new();
+        if !lobby.in_lobby {
             const TEAM_TAGS: [&str; 8] = ["BLU", "RED", "EMR", "GLD", "VLT", "ORG", "TEL", "PNK"];
             let mut entries: Vec<String> = Vec::new();
             for u in &runner.snapshot {
@@ -3025,12 +3105,18 @@ pub fn update_inspector_and_acu_upgrade_hud(
                     }
                 }
             }
-            if entries.is_empty() {
-                t_node.display = Display::None;
-            } else {
+            if !entries.is_empty() {
                 entries.truncate(6);
-                t_node.display = Display::Flex;
-                **t_text = format!("STRATEGIC TRACKER\n{}", entries.join("\n"));
+                tracker_show = true;
+                tracker_str = format!("STRATEGIC TRACKER\n{}", entries.join("\n"));
+            }
+        }
+        if let Ok(mut t_node) = row_nodes.p3().get_single_mut() {
+            t_node.display = if tracker_show { Display::Flex } else { Display::None };
+        }
+        if tracker_show {
+            if let Ok(mut t_text) = texts.p3().get_single_mut() {
+                **t_text = tracker_str;
             }
         }
     }
@@ -3046,7 +3132,7 @@ pub fn update_inspector_and_acu_upgrade_hud(
             .iter()
             .find(|u| u.team == 0 && sel.selected.contains(&u.id) && u.kind == UnitKind::Acu)
     };
-    if let Ok(mut row) = acu_row_q.get_single_mut() {
+    if let Ok(mut row) = row_nodes.p0().get_single_mut() {
         row.display = if selected_acu.is_some() {
             Display::Flex
         } else {
@@ -3071,7 +3157,7 @@ pub fn update_inspector_and_acu_upgrade_hud(
                 BorderColor(Color::srgba(0.96, 0.76, 0.24, 0.80))
             };
         }
-        for (lbl, mut text) in acu_lbl_q.iter_mut() {
+        for (lbl, mut text) in texts.p0().iter_mut() {
             let installed = (acu.acu_upgrades & lbl.0.bit()) != 0;
             let in_progress = acu.acu_upgrading == Some(lbl.0);
             let prereq_met = lbl
@@ -3097,27 +3183,100 @@ pub fn update_inspector_and_acu_upgrade_hud(
         }
     }
 
+    // 1b. Sync SACU Specialization Preset strip when one or more T3 SACUs are selected!
+    let selected_sacu = if hide_all || selected_acu.is_some() {
+        None
+    } else {
+        runner
+            .snapshot
+            .iter()
+            .find(|u| u.team == 0 && sel.selected.contains(&u.id) && u.kind == UnitKind::Sacu)
+    };
+    if let Ok(mut row) = row_nodes.p1().get_single_mut() {
+        row.display = if selected_sacu.is_some() {
+            Display::Flex
+        } else {
+            Display::None
+        };
+    }
+    if let Some(sacu) = selected_sacu {
+        let any_installed = SacuPreset::ALL
+            .into_iter()
+            .any(|p| (sacu.acu_upgrades & p.bit()) != 0);
+        for (btn, mut border) in sacu_btn_q.iter_mut() {
+            let installed = (sacu.acu_upgrades & btn.0.bit()) != 0;
+            let in_progress = sacu.sacu_upgrading == Some(btn.0);
+            *border = if installed {
+                BorderColor(Color::srgb(0.24, 0.96, 0.54))
+            } else if in_progress {
+                BorderColor(Color::srgb(1.0, 0.85, 0.20))
+            } else if any_installed {
+                BorderColor(Color::srgba(0.36, 0.42, 0.48, 0.45))
+            } else {
+                BorderColor(Color::srgba(0.36, 0.88, 1.0, 0.85))
+            };
+        }
+        for (lbl, mut text) in texts.p1().iter_mut() {
+            let installed = (sacu.acu_upgrades & lbl.0.bit()) != 0;
+            let in_progress = sacu.sacu_upgrading == Some(lbl.0);
+            if installed {
+                **text = format!("{}: ACTIVE", lbl.0.short_label());
+            } else if in_progress {
+                **text = format!(
+                    "{}: {}%",
+                    lbl.0.short_label(),
+                    (sacu.upgrade_progress * 100.0) as i32
+                );
+            } else {
+                **text = lbl.0.button_label().into();
+            }
+        }
+    }
+
     // 2. Sync live Hover Blueprint Tooltip / Selected Unit Inspector Card!
-    let (Ok(mut card_node), Ok(mut card_text)) =
-        (insp_node_q.get_single_mut(), insp_text_q.get_single_mut())
-    else {
-        return;
+    let mut set_card = |show: bool, body: Option<String>| {
+        if let Ok(mut card_node) = row_nodes.p2().get_single_mut() {
+            card_node.display = if show { Display::Flex } else { Display::None };
+        }
+        if let Some(s) = body {
+            if let Ok(mut card_text) = texts.p2().get_single_mut() {
+                **card_text = s;
+            }
+        }
     };
     if hide_all {
-        card_node.display = Display::None;
+        set_card(false, None);
         return;
     }
 
-    // Priority A: Hovered ACU Upgrade button tooltip!
+    // Priority A: Hovered ACU Upgrade or SACU Preset button tooltip!
     if let Some(up) = build_state.hovered_acu_upgrade {
-        card_node.display = Display::Flex;
-        **card_text = format!(
-            "ACU ENHANCEMENT — {}\nCost: {} M  |  {} E  |  {} BT\n{}",
-            up.name(),
-            up.mass_cost(),
-            up.energy_cost(),
-            up.build_time(),
-            up.description()
+        set_card(
+            true,
+            Some(format!(
+                "ACU ENHANCEMENT — {}\nCost: {} M  |  {} E  |  {} BT\n{}",
+                up.name(),
+                up.mass_cost(),
+                up.energy_cost(),
+                up.build_time(),
+                up.description()
+            )),
+        );
+        return;
+    }
+    if let Some(preset) = build_state.hovered_sacu_preset {
+        let bp_mult = if runner.world.mods.build_power_2x { 2.0 } else { 1.0 };
+        let eta = fmt_eta(preset.build_time() as f32 / (40.0 * bp_mult));
+        set_card(
+            true,
+            Some(format!(
+                "SACU PRESET — {}\nCost: {} M  |  {} E  |  ETA: {}\n{}",
+                preset.name(),
+                preset.mass_cost(),
+                preset.energy_cost(),
+                eta,
+                preset.description()
+            )),
         );
         return;
     }
@@ -3149,14 +3308,16 @@ pub fn update_inspector_and_acu_upgrade_hud(
                     } else {
                         String::new()
                     };
-                    card_node.display = Display::Flex;
-                    **card_text = format!(
-                        "BASE TEMPLATE — {}\nTotal Cost: {} M  |  {} Structures{}\n{}",
-                        t.name(),
-                        t.total_mass_cost(pf),
-                        t.layout().len(),
-                        eta_note,
-                        t.description()
+                    set_card(
+                        true,
+                        Some(format!(
+                            "BASE TEMPLATE — {}\nTotal Cost: {} M  |  {} Structures{}\n{}",
+                            t.name(),
+                            t.total_mass_cost(pf),
+                            t.layout().len(),
+                            eta_note,
+                            t.description()
+                        )),
                     );
                     return;
                 }
@@ -3199,8 +3360,7 @@ pub fn update_inspector_and_acu_upgrade_hud(
             }
         };
         if let Some(kind) = hovered_kind {
-            card_node.display = Display::Flex;
-            **card_text = format_blueprint_tooltip(kind, pf, active_bp);
+            set_card(true, Some(format_blueprint_tooltip(kind, pf, active_bp)));
             return;
         }
     }
@@ -3248,6 +3408,12 @@ pub fn update_inspector_and_acu_upgrade_hud(
                 wpn.range = sim_core::Fx::from_int(215);
                 wpn.damage = sim_core::Fx::from_int(155);
                 wpn.reload_ticks = 8;
+            } else if lead.kind == UnitKind::Sacu
+                && (lead.acu_upgrades & SacuPreset::CombatShield.bit()) != 0
+            {
+                wpn.range = sim_core::Fx::from_int(210);
+                wpn.damage = (wpn.damage * sim_core::Fx::from_ratio(165, 100))
+                    .max(sim_core::Fx::from_int(180));
             }
             let dps =
                 wpn.damage.to_f32() * (sim_core::SIM_HZ as f32 / wpn.reload_ticks.max(1) as f32);
@@ -3281,6 +3447,19 @@ pub fn update_inspector_and_acu_upgrade_hud(
             if !ups.is_empty() {
                 lines.push(format!("Upgrades: {}", ups.join(", ")));
             }
+        } else if lead.kind == UnitKind::Sacu {
+            if let Some(p) = SacuPreset::ALL
+                .into_iter()
+                .find(|&p| (lead.acu_upgrades & p.bit()) != 0)
+            {
+                lines.push(format!("SACU Preset: {}", p.name()));
+            } else if let Some(p) = lead.sacu_upgrading {
+                lines.push(format!(
+                    "Installing {}: {}%",
+                    p.short_label(),
+                    (lead.upgrade_progress * 100.0) as i32
+                ));
+            }
         }
         if bp.is_structure && lead.build_progress >= 0.999 {
             let (m_out, e_out, e_disc) = runner.world.structure_adjacency_bonus(lead.id);
@@ -3299,9 +3478,8 @@ pub fn update_inspector_and_acu_upgrade_hud(
             }
         }
         lines.push(lead.kind.role_summary_for(lead.faction).to_string());
-        card_node.display = Display::Flex;
-        **card_text = lines.join("\n");
+        set_card(true, Some(lines.join("\n")));
     } else {
-        card_node.display = Display::None;
+        set_card(false, None);
     }
 }

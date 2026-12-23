@@ -1,4 +1,4 @@
-use crate::blueprint::{AcuUpgrade, Faction, UnitKind};
+use crate::blueprint::{AcuUpgrade, Faction, SacuPreset, UnitKind};
 use crate::command::{CommandKind, EntityId, PlayerCommand, TeamId};
 use crate::fixed::{Fx, Vec2Fx};
 use crate::intel::IntelState;
@@ -730,6 +730,43 @@ impl SkirmishAi {
                         idle_builders.retain(|&(id, _)| id != acu_id);
                     }
                 }
+            }
+        }
+
+        // Specialize idle late-game SACUs with SupCom Presets (RAS Eco / Combat+Shield / Rapid Engineer)!
+        if self.difficulty != AiDifficulty::Easy
+            && (free_eco || (eco.mass_stored >= Fx::from_int(750) && eco.energy_income >= Fx::from_int(1400)))
+        {
+            let mut sacus_to_upgrade: Vec<EntityId> = Vec::new();
+            for &(bid, bidx) in &idle_builders {
+                if world.kinds[bidx] == UnitKind::Sacu
+                    && world.sacu_upgrading[bidx].is_none()
+                    && world.unit_sacu_preset(bidx).is_none()
+                {
+                    sacus_to_upgrade.push(bid);
+                    if sacus_to_upgrade.len() >= 2 {
+                        break;
+                    }
+                }
+            }
+            if !sacus_to_upgrade.is_empty() {
+                let preset = match self.personality {
+                    AiPersonality::ExpRush => SacuPreset::RapidEngineer,
+                    AiPersonality::Turtle | AiPersonality::AirSupremacy => SacuPreset::RasEconomy,
+                    AiPersonality::Rush => SacuPreset::CombatShield,
+                    AiPersonality::Balanced => {
+                        if eco.mass_income < Fx::from_int(65) {
+                            SacuPreset::RasEconomy
+                        } else {
+                            SacuPreset::CombatShield
+                        }
+                    }
+                };
+                cmds.push(self.make_cmd(CommandKind::UpgradeSacu {
+                    sacus: sacus_to_upgrade.clone(),
+                    preset,
+                }));
+                idle_builders.retain(|&(id, _)| !sacus_to_upgrade.contains(&id));
             }
         }
         let base_mex_for_t2: usize = if free_eco {

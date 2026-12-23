@@ -1,5 +1,6 @@
 use crate::blueprint::{
-    AcuUpgrade, Faction, ProjectileKind, TargetLayer, UnitBlueprint, UnitKind, WeaponBlueprint,
+    AcuUpgrade, Faction, ProjectileKind, SacuPreset, TargetLayer, UnitBlueprint, UnitKind,
+    WeaponBlueprint,
 };
 use crate::combat::{
     spawn_ballistic_projectile, ExplosionEvent, Projectile, ReclaimPopupEvent, RenderProjectile,
@@ -299,6 +300,8 @@ pub struct RenderUnit {
     pub acu_upgrades: u8,
     /// Currently installing ACU Enhancement (if any).
     pub acu_upgrading: Option<AcuUpgrade>,
+    /// Currently installing SACU Specialization Preset (if any).
+    pub sacu_upgrading: Option<SacuPreset>,
     /// Loaded Strategic Nukes (NukeSilo) or Anti-Nuke Interceptors (AntiNuke).
     pub nuke_stock: u8,
     /// `0.0..1.0` build progress toward the next Strategic Nuke or SMD Interceptor.
@@ -456,6 +459,7 @@ pub struct SimWorld {
     pub upgrade_progress: Vec<Fx>,
     pub acu_upgrades: Vec<u8>,
     pub acu_upgrading: Vec<Option<AcuUpgrade>>,
+    pub sacu_upgrading: Vec<Option<SacuPreset>>,
     pub nuke_stock: Vec<u8>,
     pub nuke_charge: Vec<Fx>,
     pub in_combat: Vec<bool>,
@@ -565,6 +569,7 @@ impl SimWorld {
             upgrade_progress: Vec::new(),
             acu_upgrades: Vec::new(),
             acu_upgrading: Vec::new(),
+            sacu_upgrading: Vec::new(),
             nuke_stock: Vec::new(),
             nuke_charge: Vec::new(),
             in_combat: Vec::new(),
@@ -646,6 +651,21 @@ impl SimWorld {
     }
 
     #[inline]
+    pub fn unit_has_sacu_preset(&self, idx: usize, preset: SacuPreset) -> bool {
+        self.kinds[idx] == UnitKind::Sacu && (self.acu_upgrades[idx] & preset.bit()) != 0
+    }
+
+    #[inline]
+    pub fn unit_sacu_preset(&self, idx: usize) -> Option<SacuPreset> {
+        if self.kinds[idx] != UnitKind::Sacu {
+            return None;
+        }
+        SacuPreset::ALL
+            .into_iter()
+            .find(|&p| (self.acu_upgrades[idx] & p.bit()) != 0)
+    }
+
+    #[inline]
     pub fn unit_can_build_t2(&self, idx: usize) -> bool {
         self.kinds[idx].can_build_t2()
             || self.unit_has_acu_upgrade(idx, AcuUpgrade::T2Engineering)
@@ -659,7 +679,9 @@ impl SimWorld {
 
     #[inline]
     pub fn unit_build_power(&self, idx: usize) -> Fx {
-        let base = if self.unit_has_acu_upgrade(idx, AcuUpgrade::T3Engineering) {
+        let base = if self.unit_has_sacu_preset(idx, SacuPreset::RapidEngineer) {
+            Fx::from_int(80)
+        } else if self.unit_has_acu_upgrade(idx, AcuUpgrade::T3Engineering) {
             Fx::from_int(42)
         } else if self.unit_has_acu_upgrade(idx, AcuUpgrade::T2Engineering) {
             Fx::from_int(22)
@@ -675,7 +697,9 @@ impl SimWorld {
 
     #[inline]
     pub fn unit_build_range(&self, idx: usize) -> Fx {
-        if self.unit_has_acu_upgrade(idx, AcuUpgrade::T3Engineering) {
+        if self.unit_has_sacu_preset(idx, SacuPreset::RapidEngineer) {
+            Fx::from_int(120)
+        } else if self.unit_has_acu_upgrade(idx, AcuUpgrade::T3Engineering) {
             Fx::from_int(96)
         } else if self.unit_has_acu_upgrade(idx, AcuUpgrade::T2Engineering) {
             Fx::from_int(72)
@@ -687,7 +711,14 @@ impl SimWorld {
     #[inline]
     pub fn unit_shield_spec(&self, idx: usize) -> Option<(Fx, Fx, Fx)> {
         let faction = self.factions[self.teams[idx] as usize];
-        if self.unit_has_acu_upgrade(idx, AcuUpgrade::PersonalShield) {
+        if self.unit_has_sacu_preset(idx, SacuPreset::CombatShield) {
+            match faction {
+                Faction::Cybran => Some((Fx::from_int(7200), Fx::from_int(36), Fx::from_int(145))),
+                Faction::Aeon => Some((Fx::from_int(11000), Fx::from_int(42), Fx::from_int(165))),
+                Faction::Seraphim => Some((Fx::from_int(9600), Fx::from_int(40), Fx::from_int(150))),
+                Faction::Uef => Some((Fx::from_int(9000), Fx::from_int(38), Fx::from_int(140))),
+            }
+        } else if self.unit_has_acu_upgrade(idx, AcuUpgrade::PersonalShield) {
             match faction {
                 Faction::Cybran => Some((Fx::from_int(3800), Fx::from_int(30), Fx::from_int(95))),
                 Faction::Aeon => Some((Fx::from_int(6500), Fx::from_int(38), Fx::from_int(105))),
@@ -707,6 +738,10 @@ impl SimWorld {
             wpn.damage = Fx::from_int(155);
             wpn.splash_radius = Fx::from_int(14);
             wpn.reload_ticks = 8;
+        } else if self.unit_has_sacu_preset(idx, SacuPreset::CombatShield) {
+            wpn.range = Fx::from_int(210);
+            wpn.damage = (wpn.damage * Fx::from_ratio(165, 100)).max(Fx::from_int(180));
+            wpn.splash_radius = Fx::from_int(12);
         }
         Some(wpn)
     }
@@ -842,6 +877,7 @@ impl SimWorld {
         self.upgrade_progress.push(Fx::ZERO);
         self.acu_upgrades.push(0);
         self.acu_upgrading.push(None);
+        self.sacu_upgrading.push(None);
         let init_nuke_stock = if kind == UnitKind::AntiNuke && progress >= Fx::ONE {
             1
         } else {
@@ -1558,6 +1594,10 @@ impl SimWorld {
                         && (acu_upgrades[i] & AcuUpgrade::HeavyGun.bit()) != 0
                     {
                         wpn.range = Fx::from_int(215);
+                    } else if kinds[i] == UnitKind::Sacu
+                        && (acu_upgrades[i] & SacuPreset::CombatShield.bit()) != 0
+                    {
+                        wpn.range = Fx::from_int(210);
                     }
                     *out_target = find_target_for(wpn, true);
                 }
@@ -2259,27 +2299,84 @@ impl SimWorld {
             true
         });
 
-        // Apply Energy Shield absorption damage & electric cyan impact bursts!
+        // Apply Energy Shield absorption damage with Classic SupCom Overlapping Shield Sharing!
+        // Adjacent overlapping allied dome shields (>= 45m radius) split incoming damage evenly so
+        // fortified shield grids distribute artillery/experimental barrages before any single dome pops.
+        let mut shared_domes: Vec<usize> = Vec::with_capacity(6);
         for (sh_idx, dmg, ix, iy, iz, splash_r) in shield_hits {
-            if self.shield_hp[sh_idx] > Fx::ZERO {
-                self.shield_hp[sh_idx] -= dmg;
-                if self.explosions.len() < 512 {
-                    self.explosions.push(ExplosionEvent {
-                        pos: [ix.to_f32(), iy.to_f32() + 1.0, iz.to_f32()],
-                        radius: (splash_r.to_f32() * 0.7).max(9.0),
-                        kind: ProjectileKind::AcuBlast,
-                        is_acu_nuke: false,
-                    });
+            if self.shield_hp[sh_idx] <= Fx::ZERO {
+                continue;
+            }
+            if self.explosions.len() < 512 {
+                self.explosions.push(ExplosionEvent {
+                    pos: [ix.to_f32(), iy.to_f32() + 1.0, iz.to_f32()],
+                    radius: (splash_r.to_f32() * 0.7).max(9.0),
+                    kind: ProjectileKind::AcuBlast,
+                    is_acu_nuke: false,
+                });
+            }
+
+            shared_domes.clear();
+            shared_domes.push(sh_idx);
+            let min_dome_r = Fx::from_int(45);
+            if self.shield_radius[sh_idx] >= min_dome_r {
+                let sh_pos = self.pos[sh_idx];
+                let sh_team = self.teams[sh_idx];
+                let sh_r = self.shield_radius[sh_idx];
+                for j in 0..self.ids.len() {
+                    if j == sh_idx
+                        || self.shield_hp[j] <= Fx::ZERO
+                        || self.shield_down_ticks[j] > 0
+                        || self.shield_radius[j] < min_dome_r
+                        || !self.are_allies(self.teams[j], sh_team)
+                    {
+                        continue;
+                    }
+                    let sum_r = sh_r + self.shield_radius[j];
+                    let sum_r_sq = (sum_r.0 as u128).pow(2);
+                    if (self.pos[j] - sh_pos).length_sq_raw() <= sum_r_sq {
+                        shared_domes.push(j);
+                        if shared_domes.len() >= 6 {
+                            break;
+                        }
+                    }
                 }
-                if self.shield_hp[sh_idx] <= Fx::ZERO {
-                    self.shield_hp[sh_idx] = Fx::ZERO;
-                    self.shield_down_ticks[sh_idx] = 120; // 12 s collapse before re-ignition!
+            }
+
+            let share = dmg / Fx::from_int(shared_domes.len() as i64);
+            let mut overflow = Fx::ZERO;
+            for &d_idx in &shared_domes {
+                if self.shield_hp[d_idx] >= share {
+                    self.shield_hp[d_idx] -= share;
+                } else {
+                    overflow += share - self.shield_hp[d_idx];
+                    self.shield_hp[d_idx] = Fx::ZERO;
+                }
+            }
+            if overflow > Fx::ZERO {
+                // Absorb any overflow onto remaining standing domes in the cluster.
+                for &d_idx in &shared_domes {
+                    if overflow <= Fx::ZERO {
+                        break;
+                    }
+                    if self.shield_hp[d_idx] > Fx::ZERO {
+                        let take = self.shield_hp[d_idx].min(overflow);
+                        self.shield_hp[d_idx] -= take;
+                        overflow -= take;
+                    }
+                }
+            }
+
+            for &d_idx in &shared_domes {
+                if self.shield_hp[d_idx] <= Fx::ZERO && self.shield_down_ticks[d_idx] == 0 {
+                    self.shield_hp[d_idx] = Fx::ZERO;
+                    self.shield_down_ticks[d_idx] = 120; // 12 s collapse before re-ignition!
                     if self.explosions.len() < 512 {
-                        let sp = self.pos[sh_idx];
+                        let sp = self.pos[d_idx];
                         let sy = self.terrain.sample_height(sp).to_f32();
                         self.explosions.push(ExplosionEvent {
                             pos: [sp.x.to_f32(), sy + 6.0, sp.z.to_f32()],
-                            radius: self.shield_radius[sh_idx].to_f32() * 0.45,
+                            radius: self.shield_radius[d_idx].to_f32() * 0.45,
                             kind: ProjectileKind::AcuBlast,
                             is_acu_nuke: false,
                         });
@@ -2684,6 +2781,7 @@ impl SimWorld {
                     self.upgrade_progress[write] = self.upgrade_progress[read];
                     self.acu_upgrades[write] = self.acu_upgrades[read];
                     self.acu_upgrading[write] = self.acu_upgrading[read];
+                    self.sacu_upgrading[write] = self.sacu_upgrading[read];
                     self.nuke_stock[write] = self.nuke_stock[read];
                     self.nuke_charge[write] = self.nuke_charge[read];
                     self.in_combat[write] = self.in_combat[read];
@@ -2726,6 +2824,7 @@ impl SimWorld {
         self.upgrade_progress.truncate(write);
         self.acu_upgrades.truncate(write);
         self.acu_upgrading.truncate(write);
+        self.sacu_upgrading.truncate(write);
         self.nuke_stock.truncate(write);
         self.nuke_charge.truncate(write);
         self.in_combat.truncate(write);
@@ -3351,6 +3450,12 @@ impl SimWorld {
             if self.unit_has_acu_upgrade(i, AcuUpgrade::PersonalShield) {
                 req_energy[team] += Fx::from_int(80);
             }
+            if self.unit_has_sacu_preset(i, SacuPreset::RasEconomy) {
+                mass_inc[team] += Fx::from_int(12) * res_inc_mult;
+                energy_inc[team] += Fx::from_int(1000) * res_inc_mult;
+            } else if self.unit_has_sacu_preset(i, SacuPreset::CombatShield) {
+                req_energy[team] += Fx::from_int(140);
+            }
         }
 
         let mut depleted_props = Vec::new();
@@ -3613,6 +3718,7 @@ impl SimWorld {
                         });
                     } else if self.upgrading_to[work_idx].is_some()
                         || self.acu_upgrading[work_idx].is_some()
+                        || self.sacu_upgrading[work_idx].is_some()
                         || self.kinds[work_idx]
                             .silo_ammo_spec()
                             .is_some_and(|(max_s, _, _, _)| self.nuke_stock[work_idx] < max_s)
@@ -3759,6 +3865,12 @@ impl SimWorld {
             upgrade: AcuUpgrade,
             progress_delta: Fx,
         }
+        struct SacuUpgradeWork {
+            sacu_idx: usize,
+            team: usize,
+            preset: SacuPreset,
+            progress_delta: Fx,
+        }
         struct SiloAmmoWork {
             silo_idx: usize,
             team: usize,
@@ -3768,6 +3880,7 @@ impl SimWorld {
         let mut factory_works: Vec<FactoryWork> = Vec::new();
         let mut upgrade_works: Vec<UpgradeWork> = Vec::new();
         let mut acu_upgrade_works: Vec<AcuUpgradeWork> = Vec::new();
+        let mut sacu_upgrade_works: Vec<SacuUpgradeWork> = Vec::new();
         let mut silo_ammo_works: Vec<SiloAmmoWork> = Vec::new();
 
         let mut team_unit_counts = [0usize; MAX_PLAYERS];
@@ -3833,6 +3946,33 @@ impl SimWorld {
                 acu_idx: a_idx,
                 team,
                 upgrade,
+                progress_delta: frac_per_sec * TICK_DT,
+            });
+        }
+
+        // Stream in-place SACU Specialization Presets (RAS Eco / Combat+Shield / Rapid Engineer)!
+        for s_idx in 0..initial_len {
+            let Some(preset) = self.sacu_upgrading[s_idx] else {
+                continue;
+            };
+            if self.hp[s_idx] <= Fx::ZERO {
+                continue;
+            }
+            let team = self.teams[s_idx] as usize;
+            let mut total_bp = self.unit_build_power(s_idx).max(Fx::from_int(25));
+            for assist in &factory_assists {
+                if assist.factory_idx == s_idx {
+                    total_bp += assist.build_power;
+                }
+            }
+            let bt = Fx::from_int(preset.build_time().max(1) as i64);
+            let frac_per_sec = total_bp / bt;
+            req_mass[team] += Fx::from_int(preset.mass_cost() as i64) * frac_per_sec;
+            req_energy[team] += Fx::from_int(preset.energy_cost() as i64) * frac_per_sec;
+            sacu_upgrade_works.push(SacuUpgradeWork {
+                sacu_idx: s_idx,
+                team,
+                preset,
                 progress_delta: frac_per_sec * TICK_DT,
             });
         }
@@ -4062,6 +4202,37 @@ impl SimWorld {
                 self.acu_upgrading[idx] = None;
                 self.upgrade_progress[idx] = Fx::ZERO;
                 if aw.upgrade == AcuUpgrade::PersonalShield {
+                    if let Some((sh_max, sh_r, _)) = self.unit_shield_spec(idx) {
+                        self.shield_max_hp[idx] = sh_max;
+                        self.shield_hp[idx] = sh_max;
+                        self.shield_radius[idx] = sh_r;
+                        self.shield_down_ticks[idx] = 0;
+                    }
+                }
+                if self.teams[idx] == 0 {
+                    let tp = self.pos[idx];
+                    let ty = self.terrain.sample_height(tp).to_f32();
+                    if self.build_complete_events.len() < 16 {
+                        self.build_complete_events
+                            .push([tp.x.to_f32(), ty, tp.z.to_f32()]);
+                    }
+                }
+            }
+        }
+
+        // Advance SACU Specialization Preset upgrades and activate them upon completion!
+        for sw in sacu_upgrade_works {
+            let eff = team_eff[sw.team];
+            if eff <= Fx::ZERO {
+                continue;
+            }
+            let idx = sw.sacu_idx;
+            self.upgrade_progress[idx] += sw.progress_delta * eff;
+            if self.upgrade_progress[idx] >= Fx::ONE {
+                self.acu_upgrades[idx] = sw.preset.bit();
+                self.sacu_upgrading[idx] = None;
+                self.upgrade_progress[idx] = Fx::ZERO;
+                if sw.preset == SacuPreset::CombatShield {
                     if let Some((sh_max, sh_r, _)) = self.unit_shield_spec(idx) {
                         self.shield_max_hp[idx] = sh_max;
                         self.shield_hp[idx] = sh_max;
@@ -5486,6 +5657,24 @@ impl SimWorld {
                         }
                     }
                 }
+                CommandKind::UpgradeSacu { mut sacus, preset } => {
+                    sacus.sort_unstable();
+                    sacus.dedup();
+                    for sid in sacus {
+                        if let Some(idx) = self.find_index(sid) {
+                            if self.teams[idx] == cmd.player_id
+                                && self.kinds[idx] == UnitKind::Sacu
+                                && self.hp[idx] > Fx::ZERO
+                                && self.sacu_upgrading[idx].is_none()
+                                && self.unit_sacu_preset(idx).is_none()
+                            {
+                                self.orders[idx].clear();
+                                self.sacu_upgrading[idx] = Some(preset);
+                                self.upgrade_progress[idx] = Fx::ZERO;
+                            }
+                        }
+                    }
+                }
                 CommandKind::LaunchNuke { mut silos, target } => {
                     silos.sort_unstable();
                     silos.dedup();
@@ -6319,6 +6508,7 @@ impl SimWorld {
                 upgrade_progress: self.upgrade_progress[i].to_f32(),
                 acu_upgrades: self.acu_upgrades[i],
                 acu_upgrading: self.acu_upgrading[i],
+                sacu_upgrading: self.sacu_upgrading[i],
                 nuke_stock: self.nuke_stock[i],
                 nuke_charge: self.nuke_charge[i].to_f32(),
                 radar_stealthed: self.radar_stealthed[i],
@@ -8741,6 +8931,111 @@ mod tests {
         assert!(
             popups.iter().any(|p| p.team == 0 && p.mass > 0),
             "Engineer reclaiming a rock must emit floating +Mass ReclaimPopupEvent!"
+        );
+    }
+
+    #[test]
+    fn overlapping_shield_sharing_and_sacu_presets_work() {
+        let mut world = SimWorld::new(2026);
+        let c = DEFAULT_MAP_SIZE_M / 2;
+        world.spawn_unit(0, UnitKind::T3PowerGenerator, Vec2Fx::from_ints(c + 260, c - 120));
+        for k in 0..8 {
+            world.spawn_unit(0, UnitKind::MassStorage, Vec2Fx::from_ints(c + 260 + k * 20, c + 120));
+            world.spawn_unit(0, UnitKind::EnergyStorage, Vec2Fx::from_ints(c + 260 + k * 20, c + 150));
+        }
+        world.economies[0].mass_stored = Fx::from_int(4500);
+        world.economies[0].energy_stored = Fx::from_int(80000);
+
+        // 1. Overlapping Shield Sharing: two adjacent allied T2 Shield Generators share incoming shell damage!
+        let sh1 = world.spawn_unit(0, UnitKind::ShieldGenerator, Vec2Fx::from_ints(c, c));
+        let sh2 = world.spawn_unit(0, UnitKind::ShieldGenerator, Vec2Fx::from_ints(c + 60, c));
+        // Spawn hostile T2 Artillery outside the shield domes firing directly at sh1.
+        let art = world.spawn_unit(1, UnitKind::T2Artillery, Vec2Fx::from_ints(c - 420, c));
+        world.economies[1].energy_stored = Fx::from_int(50000);
+        world.spawn_unit(1, UnitKind::T2PowerGenerator, Vec2Fx::from_ints(c - 460, c));
+        world.spawn_unit(1, UnitKind::AirScout, Vec2Fx::from_ints(c - 160, c));
+        world.enqueue_command(PlayerCommand {
+            player_id: 1,
+            seq: 1,
+            kind: CommandKind::AttackUnit {
+                units: vec![art],
+                target: sh1,
+                append: false,
+            },
+        });
+
+        let i1 = world.find_index(sh1).unwrap();
+        let i2 = world.find_index(sh2).unwrap();
+        let init_hp1 = world.shield_hp[i1];
+        let init_hp2 = world.shield_hp[i2];
+        assert!(init_hp1 > Fx::ZERO && init_hp2 > Fx::ZERO);
+
+        let mut both_shared = false;
+        for _ in 0..160 {
+            world.step();
+            let a1 = world.find_index(sh1).unwrap();
+            let a2 = world.find_index(sh2).unwrap();
+            if world.shield_hp[a1] < init_hp1 && world.shield_hp[a2] < init_hp2 {
+                both_shared = true;
+                break;
+            }
+        }
+        let _ = art;
+        assert!(
+            both_shared,
+            "Two overlapping allied Shield Generators must share incoming shield damage!"
+        );
+
+        // 2. SACU Specialization Presets: RAS Eco (+12M/+1000E), Combat+Shield (9000 HP shield + 210m gun), RapidEng (80 BP)!
+        let s_ras = world.spawn_unit(0, UnitKind::Sacu, Vec2Fx::from_ints(c - 140, c + 120));
+        let s_cmb = world.spawn_unit(0, UnitKind::Sacu, Vec2Fx::from_ints(c - 100, c + 120));
+        let s_eng = world.spawn_unit(0, UnitKind::Sacu, Vec2Fx::from_ints(c - 60, c + 120));
+        world.enqueue_command(PlayerCommand {
+            player_id: 0,
+            seq: 1,
+            kind: CommandKind::UpgradeSacu {
+                sacus: vec![s_ras],
+                preset: SacuPreset::RasEconomy,
+            },
+        });
+        world.enqueue_command(PlayerCommand {
+            player_id: 0,
+            seq: 2,
+            kind: CommandKind::UpgradeSacu {
+                sacus: vec![s_cmb],
+                preset: SacuPreset::CombatShield,
+            },
+        });
+        world.enqueue_command(PlayerCommand {
+            player_id: 0,
+            seq: 3,
+            kind: CommandKind::UpgradeSacu {
+                sacus: vec![s_eng],
+                preset: SacuPreset::RapidEngineer,
+            },
+        });
+        let base_m_inc = world.economies[0].mass_income;
+        for _ in 0..450 {
+            world.step();
+        }
+        let r_idx = world.find_index(s_ras).unwrap();
+        let c_idx = world.find_index(s_cmb).unwrap();
+        let e_idx = world.find_index(s_eng).unwrap();
+        assert!(world.unit_has_sacu_preset(r_idx, SacuPreset::RasEconomy));
+        assert!(world.unit_has_sacu_preset(c_idx, SacuPreset::CombatShield));
+        assert!(world.unit_has_sacu_preset(e_idx, SacuPreset::RapidEngineer));
+        assert!(
+            world.economies[0].mass_income >= base_m_inc + Fx::from_int(10),
+            "RAS Economy SACU must boost team Mass income by +12 M/s!"
+        );
+        assert!(
+            world.shield_max_hp[c_idx] >= Fx::from_int(7000) && world.shield_hp[c_idx] > Fx::ZERO,
+            "Combat+Shield SACU must activate its heavy personal Shield Dome!"
+        );
+        assert_eq!(
+            world.unit_build_power(e_idx),
+            Fx::from_int(80),
+            "Rapid Engineer SACU must double build power to 80 BP!"
         );
     }
 }
