@@ -75,6 +75,15 @@ pub struct TacticalAlertEvent {
     pub pos: [f32; 3],
 }
 
+/// Transient floating resource callout emitted when engineers reclaim rocks, trees, or wrecks.
+#[derive(Copy, Clone, Debug)]
+pub struct ReclaimPopupEvent {
+    pub team: TeamId,
+    pub pos: [f32; 3],
+    pub mass: u32,
+    pub energy: u32,
+}
+
 /// Deterministic 3D ballistic launch solver (supports both flat direct fire and arcing artillery).
 pub fn spawn_ballistic_projectile(
     id: u32,

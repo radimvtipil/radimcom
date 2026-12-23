@@ -17,8 +17,8 @@ pub use blueprint::{
     AcuUpgrade, Faction, ProjectileKind, TargetLayer, UnitBlueprint, UnitKind, WeaponBlueprint,
 };
 pub use combat::{
-    ExplosionEvent, Projectile, RenderProjectile, TacticalAlertEvent, TacticalAlertKind,
-    WeaponFireEvent,
+    ExplosionEvent, Projectile, ReclaimPopupEvent, RenderProjectile, TacticalAlertEvent,
+    TacticalAlertKind, WeaponFireEvent,
 };
 pub use command::{BeamKind, CommandKind, EntityId, PlayerCommand, PlayerId, TeamId, UnitOrder};
 pub use economy::TeamEconomy;

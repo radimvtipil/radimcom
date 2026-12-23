@@ -2,8 +2,8 @@ use crate::blueprint::{
     AcuUpgrade, Faction, ProjectileKind, TargetLayer, UnitBlueprint, UnitKind, WeaponBlueprint,
 };
 use crate::combat::{
-    spawn_ballistic_projectile, ExplosionEvent, Projectile, RenderProjectile, TacticalAlertEvent,
-    TacticalAlertKind, WeaponFireEvent,
+    spawn_ballistic_projectile, ExplosionEvent, Projectile, ReclaimPopupEvent, RenderProjectile,
+    TacticalAlertEvent, TacticalAlertKind, WeaponFireEvent,
 };
 use crate::command::{BeamKind, CommandKind, EntityId, PlayerCommand, TeamId, UnitOrder};
 use crate::economy::TeamEconomy;
@@ -279,6 +279,7 @@ pub struct RenderUnit {
     pub factory_rally: Option<[f32; 3]>,
     pub factory_queue_len: u16,
     pub factory_repeat: bool,
+    pub factory_paused: bool,
     pub factory_progress: f32,
     pub cargo_count: u8,
     pub cargo_capacity: u8,
@@ -414,6 +415,8 @@ pub struct SimWorld {
     pub nuke_launch_alerts: Vec<[f32; 3]>,
     /// High-priority tactical battlefield alerts (minimap pings, sirens & jump-to-alert feed).
     pub tactical_alerts: Vec<TacticalAlertEvent>,
+    /// Floating `+Mass` / `+Energy` callouts emitted during active engineer reclaim.
+    pub reclaim_popups: Vec<ReclaimPopupEvent>,
     /// Winning alliance ID (and representative winning player slot for backwards compatibility).
     pub winner_alliance: Option<u8>,
     pub winner: Option<TeamId>,
@@ -464,6 +467,7 @@ pub struct SimWorld {
     // Factory production state.
     pub factory_queue: Vec<VecDeque<UnitKind>>,
     pub factory_repeat: Vec<bool>,
+    pub factory_paused: Vec<bool>,
     pub factory_progress: Vec<Fx>,
     pub factory_rally: Vec<Vec2Fx>,
 
@@ -525,6 +529,7 @@ impl SimWorld {
             build_complete_events: Vec::with_capacity(16),
             nuke_launch_alerts: Vec::with_capacity(8),
             tactical_alerts: Vec::with_capacity(16),
+            reclaim_popups: Vec::with_capacity(24),
             winner_alliance: None,
             winner: None,
             next_entity_id: 1,
@@ -567,6 +572,7 @@ impl SimWorld {
             transported_by: Vec::new(),
             factory_queue: Vec::new(),
             factory_repeat: Vec::new(),
+            factory_paused: Vec::new(),
             factory_progress: Vec::new(),
             factory_rally: Vec::new(),
             move_targets: Vec::new(),
@@ -849,6 +855,7 @@ impl SimWorld {
 
         self.factory_queue.push(VecDeque::new());
         self.factory_repeat.push(false);
+        self.factory_paused.push(false);
         self.factory_progress.push(Fx::ZERO);
         self.factory_rally.push(default_rally);
 
@@ -2684,6 +2691,7 @@ impl SimWorld {
                     self.transported_by[write] = self.transported_by[read];
                     self.factory_queue.swap(write, read);
                     self.factory_repeat[write] = self.factory_repeat[read];
+                    self.factory_paused[write] = self.factory_paused[read];
                     self.factory_progress[write] = self.factory_progress[read];
                     self.factory_rally[write] = self.factory_rally[read];
                 }
@@ -2725,6 +2733,7 @@ impl SimWorld {
         self.transported_by.truncate(write);
         self.factory_queue.truncate(write);
         self.factory_repeat.truncate(write);
+        self.factory_paused.truncate(write);
         self.factory_progress.truncate(write);
         self.factory_rally.truncate(write);
 
@@ -3377,9 +3386,33 @@ impl SimWorld {
                 energy_inc[team] += harvested_e / TICK_DT;
                 self.active_beam[i] = Some((prop_pos, BeamKind::Reclaim));
 
-                if self.props[p_idx].mass_left <= Fx::ZERO
-                    && self.props[p_idx].energy_left <= Fx::ZERO
-                {
+                let depleted = self.props[p_idx].mass_left <= Fx::ZERO
+                    && self.props[p_idx].energy_left <= Fx::ZERO;
+                if (depleted || self.tick % 10 == 0) && self.reclaim_popups.len() < 32 {
+                    let m_pop = if depleted {
+                        (harvested_m.to_f32().round() as u32)
+                            .max(if harvested_m > Fx::ZERO { 5 } else { 0 })
+                    } else {
+                        (harvested_m / TICK_DT).to_f32().round() as u32
+                    };
+                    let e_pop = if depleted {
+                        (harvested_e.to_f32().round() as u32)
+                            .max(if harvested_e > Fx::ZERO { 5 } else { 0 })
+                    } else {
+                        (harvested_e / TICK_DT).to_f32().round() as u32
+                    };
+                    if m_pop > 0 || e_pop > 0 {
+                        let py = self.terrain.sample_height(prop_pos).to_f32().max(WATER_LEVEL_M_F32) + 8.0;
+                        self.reclaim_popups.push(ReclaimPopupEvent {
+                            team: self.teams[i],
+                            pos: [prop_pos.x.to_f32(), py, prop_pos.z.to_f32()],
+                            mass: m_pop,
+                            energy: e_pop,
+                        });
+                    }
+                }
+
+                if depleted {
                     depleted_props.push(prop_id);
                     self.orders[i].pop_front();
                 }
@@ -3591,7 +3624,7 @@ impl SimWorld {
                             build_power: bp_val,
                         });
                     } else if self.kinds[work_idx].is_factory() {
-                        if !self.factory_queue[work_idx].is_empty() {
+                        if !self.factory_queue[work_idx].is_empty() && !self.factory_paused[work_idx] {
                             factory_assists.push(FactoryAssist {
                                 builder_idx: i,
                                 factory_idx: work_idx,
@@ -3671,9 +3704,33 @@ impl SimWorld {
                         mass_inc[team as usize] += harvested_m / TICK_DT;
                         energy_inc[team as usize] += harvested_e / TICK_DT;
                         self.active_beam[i] = Some((self.props[p_idx].pos, BeamKind::Reclaim));
-                        if self.props[p_idx].mass_left <= Fx::ZERO
-                            && self.props[p_idx].energy_left <= Fx::ZERO
-                        {
+                        let p_depleted = self.props[p_idx].mass_left <= Fx::ZERO
+                            && self.props[p_idx].energy_left <= Fx::ZERO;
+                        if (p_depleted || self.tick % 10 == 0) && self.reclaim_popups.len() < 32 {
+                            let m_pop = if p_depleted {
+                                (harvested_m.to_f32().round() as u32)
+                                    .max(if harvested_m > Fx::ZERO { 5 } else { 0 })
+                            } else {
+                                (harvested_m / TICK_DT).to_f32().round() as u32
+                            };
+                            let e_pop = if p_depleted {
+                                (harvested_e.to_f32().round() as u32)
+                                    .max(if harvested_e > Fx::ZERO { 5 } else { 0 })
+                            } else {
+                                (harvested_e / TICK_DT).to_f32().round() as u32
+                            };
+                            if m_pop > 0 || e_pop > 0 {
+                                let pp = self.props[p_idx].pos;
+                                let py = self.terrain.sample_height(pp).to_f32().max(WATER_LEVEL_M_F32) + 8.0;
+                                self.reclaim_popups.push(ReclaimPopupEvent {
+                                    team,
+                                    pos: [pp.x.to_f32(), py, pp.z.to_f32()],
+                                    mass: m_pop,
+                                    energy: e_pop,
+                                });
+                            }
+                        }
+                        if p_depleted {
                             patrol_depleted_props.push(self.props[p_idx].id);
                         }
                     }
@@ -3816,6 +3873,7 @@ impl SimWorld {
             if !self.kinds[f_idx].is_factory()
                 || self.build_progress[f_idx] < Fx::ONE
                 || self.upgrading_to[f_idx].is_some()
+                || self.factory_paused[f_idx]
                 || self.factory_queue[f_idx].is_empty()
                 || team_unit_counts[self.teams[f_idx] as usize] >= self.unit_cap
             {
@@ -4107,7 +4165,29 @@ impl SimWorld {
             }
             let idx = self.ids.len() - 1;
             debug_assert_eq!(self.ids[idx], uid);
-            let raw_cell = self.terrain.pos_to_cell(rally);
+            // Classic SupCom Factory-to-Ferry Auto-Feed: if a Land Factory's rally point is placed near
+            // an allied Air Transport's active Ferry pickup zone, newly built units march directly to the
+            // pickup pad so transports automatically airlift them to the front line!
+            let ferry_pickup = if kind.is_transportable() {
+                let mut best_p: Option<(u128, Vec2Fx)> = None;
+                let max_d_sq = (Fx::from_int(115).0 as u128).pow(2);
+                for j in 0..self.ids.len() {
+                    if !self.are_allies(self.teams[j], team) || !self.kinds[j].is_transport() {
+                        continue;
+                    }
+                    if let Some(UnitOrder::Ferry { pickup, .. }) = self.orders[j].front().copied() {
+                        let d_sq = (pickup - rally).length_sq_raw();
+                        if d_sq <= max_d_sq && best_p.map_or(true, |b| d_sq < b.0) {
+                            best_p = Some((d_sq, pickup));
+                        }
+                    }
+                }
+                best_p.map(|(_, p)| p)
+            } else {
+                None
+            };
+            let dest = ferry_pickup.unwrap_or(rally);
+            let raw_cell = self.terrain.pos_to_cell(dest);
             let domain = if kind.is_naval() {
                 NavDomain::Naval
             } else {
@@ -4116,10 +4196,11 @@ impl SimWorld {
             let flow_goal = self
                 .terrain
                 .nearest_navigable_cell(domain, raw_cell.0, raw_cell.1);
-            self.orders[idx].push_back(UnitOrder::AttackMove {
-                dest: rally,
-                flow_goal,
-            });
+            if ferry_pickup.is_some() {
+                self.orders[idx].push_back(UnitOrder::Move { dest, flow_goal });
+            } else {
+                self.orders[idx].push_back(UnitOrder::AttackMove { dest, flow_goal });
+            }
         }
     }
 
@@ -5361,6 +5442,15 @@ impl SimWorld {
                         }
                     }
                 }
+                CommandKind::ToggleFactoryPause { factories } => {
+                    for fid in factories {
+                        if let Some(idx) = self.find_index(fid) {
+                            if self.teams[idx] == cmd.player_id && self.kinds[idx].is_factory() {
+                                self.factory_paused[idx] = !self.factory_paused[idx];
+                            }
+                        }
+                    }
+                }
                 CommandKind::UpgradeStructures { mut structures } => {
                     structures.sort_unstable();
                     structures.dedup();
@@ -6015,6 +6105,10 @@ impl SimWorld {
         out.append(&mut self.tactical_alerts);
     }
 
+    pub fn drain_reclaim_popups(&mut self, out: &mut Vec<ReclaimPopupEvent>) {
+        out.append(&mut self.reclaim_popups);
+    }
+
     pub fn fill_projectile_snapshot(&self, out: &mut Vec<RenderProjectile>) {
         out.clear();
         out.reserve(self.projectiles.len().saturating_sub(out.capacity()));
@@ -6211,6 +6305,7 @@ impl SimWorld {
                 factory_rally,
                 factory_queue_len: self.factory_queue[i].len() as u16,
                 factory_repeat: self.factory_repeat[i],
+                factory_paused: self.factory_paused[i],
                 factory_progress: self.factory_progress[i].to_f32(),
                 cargo_count,
                 cargo_capacity,
@@ -8528,6 +8623,124 @@ mod tests {
                 Some(UnitOrder::Ferry { delivering: false, .. })
             ),
             "Auto-Ferry order must loop back to pickup after unloading!"
+        );
+    }
+
+    #[test]
+    fn factory_pause_ferry_autofeed_and_reclaim_popups_work() {
+        let mut world = SimWorld::new(77);
+        let sp = world.terrain.spawns[0];
+        let fac_id = world.spawn_unit(0, UnitKind::LandFactory, sp);
+        world.economies[0].mass_stored = Fx::from_int(5000);
+        world.economies[0].energy_stored = Fx::from_int(25000);
+
+        // 1. Queue a Striker, pause the factory, step 30 ticks -> progress must stay at 0 and queue intact.
+        world.enqueue_command(PlayerCommand {
+            player_id: 0,
+            seq: 1,
+            kind: CommandKind::QueueFactoryUnit {
+                factories: vec![fac_id],
+                kind: UnitKind::Striker,
+                count: 1,
+            },
+        });
+        world.enqueue_command(PlayerCommand {
+            player_id: 0,
+            seq: 2,
+            kind: CommandKind::ToggleFactoryPause {
+                factories: vec![fac_id],
+            },
+        });
+        for _ in 0..30 {
+            world.step();
+        }
+        let fi = world.find_index(fac_id).unwrap();
+        assert!(world.factory_paused[fi], "Factory should be paused");
+        assert_eq!(world.factory_queue[fi].len(), 1, "Paused factory must preserve queue");
+        assert_eq!(
+            world.factory_progress[fi],
+            Fx::ZERO,
+            "Paused factory must not advance build progress"
+        );
+
+        // 2. Set an active Air Transport Ferry near the factory's rally point, unpause factory ->
+        //    freshly built Striker must auto-feed straight to pickup and get airlifted to drop!
+        let rally = sp + Vec2Fx::from_ints(75, 0);
+        let pickup = sp + Vec2Fx::from_ints(90, 10);
+        let drop = sp + Vec2Fx::from_ints(480, 0);
+        let tr_id = world.spawn_unit(0, UnitKind::AirTransport, pickup);
+        world.enqueue_command(PlayerCommand {
+            player_id: 0,
+            seq: 3,
+            kind: CommandKind::SetFactoryRally {
+                factories: vec![fac_id],
+                rally,
+            },
+        });
+        world.enqueue_command(PlayerCommand {
+            player_id: 0,
+            seq: 4,
+            kind: CommandKind::FerryTransports {
+                transports: vec![tr_id],
+                pickup,
+                drop,
+            },
+        });
+        world.enqueue_command(PlayerCommand {
+            player_id: 0,
+            seq: 5,
+            kind: CommandKind::ToggleFactoryPause {
+                factories: vec![fac_id],
+            },
+        });
+
+        let mut delivered = false;
+        for _ in 0..360 {
+            world.step();
+            if let Some(si) = world.kinds.iter().position(|&k| k == UnitKind::Striker) {
+                if world.transported_by[si].is_none()
+                    && (world.pos[si] - drop).length() < Fx::from_int(70)
+                {
+                    delivered = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            delivered,
+            "Unpaused Land Factory rallied near an Air Ferry pickup must auto-feed new units onto the airlift!"
+        );
+
+        // 3. Engineer reclaiming a rock must emit floating ReclaimPopupEvent(s).
+        let eng_pos = sp + Vec2Fx::from_ints(-70, 0);
+        let rock_pos = eng_pos + Vec2Fx::from_ints(16, 0);
+        let eng_id = world.spawn_unit(0, UnitKind::Engineer, eng_pos);
+        let pid = world.next_prop_id;
+        world.next_prop_id += 1;
+        world.props.push(ReclaimProp {
+            id: pid,
+            kind: PropKind::Rock,
+            pos: rock_pos,
+            mass_left: Fx::from_int(30),
+            energy_left: Fx::ZERO,
+        });
+        world.enqueue_command(PlayerCommand {
+            player_id: 0,
+            seq: 6,
+            kind: CommandKind::ReclaimProp {
+                builders: vec![eng_id],
+                prop_id: pid,
+                append: false,
+            },
+        });
+        let mut popups = Vec::new();
+        for _ in 0..80 {
+            world.step();
+            world.drain_reclaim_popups(&mut popups);
+        }
+        assert!(
+            popups.iter().any(|p| p.team == 0 && p.mass > 0),
+            "Engineer reclaiming a rock must emit floating +Mass ReclaimPopupEvent!"
         );
     }
 }

@@ -34,9 +34,9 @@ use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use sim_core::{
     AcuUpgrade, AdjacencyKind, AiDifficulty, AiPersonality, BeamKind, BiomeTheme, CommandKind,
     DepositKind, EntityId, ExplosionEvent, Faction, GameMode, GameMods, IntelState, MapPreset,
-    PlayerCommand, ProjectileKind, PropKind, RenderProjectile, RenderUnit, ReplayLog, SimWorld,
-    SkirmishAi, SurvivalState, TacticalAlertEvent, TacticalAlertKind, TeamId, UnitKind, Vec2Fx,
-    WeaponFireEvent, DEFAULT_MAP_SIZE_M, MAX_PLAYERS, SIM_HZ,
+    PlayerCommand, ProjectileKind, PropKind, ReclaimPopupEvent, RenderProjectile, RenderUnit,
+    ReplayLog, SimWorld, SkirmishAi, SurvivalState, TacticalAlertEvent, TacticalAlertKind, TeamId,
+    UnitKind, Vec2Fx, WeaponFireEvent, DEFAULT_MAP_SIZE_M, MAX_PLAYERS, SIM_HZ,
 };
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -60,6 +60,19 @@ pub struct ActiveWaterRipple {
 pub const QUICKSAVE_PATH: &str = "saves/quicksave.json";
 pub const REPLAY_PATH: &str = "replays/last_match.json";
 
+pub struct ActiveReclaimPopup {
+    pub pos: Vec3,
+    pub mass: u32,
+    pub energy: u32,
+    pub age: f32,
+    pub lifetime: f32,
+}
+
+#[derive(Component)]
+pub struct ReclaimPopupLabel(pub usize);
+
+pub const MAX_RECLAIM_POPUPS: usize = 20;
+
 pub struct ReplayPlayback {
     pub log: ReplayLog,
     pub cursor: usize,
@@ -77,6 +90,7 @@ pub struct SimRunner {
     pub projectiles: Vec<RenderProjectile>,
     pub active_explosions: Vec<ActiveExplosion>,
     pub active_ripples: Vec<ActiveWaterRipple>,
+    pub active_reclaim_popups: Vec<ActiveReclaimPopup>,
     pub rally_marker: Option<Vec3>,
     pub is_battle_mode: bool,
     /// When true, Slot 0 (Blue) is also controlled by `SkirmishAi` for full AI-vs-AI spectating!
@@ -102,6 +116,7 @@ pub struct SimRunner {
     raw_build_completes: Vec<[f32; 3]>,
     raw_nuke_alerts: Vec<[f32; 3]>,
     raw_tactical_alerts: Vec<TacticalAlertEvent>,
+    raw_reclaim_popups: Vec<ReclaimPopupEvent>,
     /// Remaining seconds to display the global "NUCLEAR LAUNCH DETECTED" warning banner.
     pub nuke_alert_timer: f32,
     pub recoil_triggers: Vec<EntityId>,
@@ -257,6 +272,7 @@ impl SimRunner {
             projectiles: Vec::with_capacity(512),
             active_explosions: Vec::with_capacity(256),
             active_ripples: Vec::with_capacity(128),
+            active_reclaim_popups: Vec::with_capacity(MAX_RECLAIM_POPUPS),
             rally_marker: None,
             is_battle_mode,
             spectator,
@@ -282,6 +298,7 @@ impl SimRunner {
             raw_build_completes: Vec::with_capacity(16),
             raw_nuke_alerts: Vec::with_capacity(8),
             raw_tactical_alerts: Vec::with_capacity(16),
+            raw_reclaim_popups: Vec::with_capacity(24),
             nuke_alert_timer: 0.0,
             recoil_triggers: Vec::with_capacity(128),
         }
@@ -740,6 +757,10 @@ impl SimRunner {
 
     pub fn issue_toggle_factory_repeat(&mut self, factories: Vec<EntityId>) {
         self.enqueue_player_cmd(CommandKind::ToggleFactoryRepeat { factories });
+    }
+
+    pub fn issue_toggle_factory_pause(&mut self, factories: Vec<EntityId>) {
+        self.enqueue_player_cmd(CommandKind::ToggleFactoryPause { factories });
     }
 
     pub fn issue_upgrade_structures(&mut self, structures: Vec<EntityId>) {
@@ -1231,6 +1252,26 @@ pub fn setup_scene(
                 HudText,
             ));
         });
+
+    // Pooled floating 2D screen-projected `+Mass` / `+Energy` reclaim callouts (zero spawn/despawn churn!).
+    for idx in 0..MAX_RECLAIM_POPUPS {
+        commands.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(-200.0),
+                top: Val::Px(-200.0),
+                ..default()
+            },
+            Text::new(""),
+            TextFont {
+                font_size: 13.0,
+                ..default()
+            },
+            TextColor(Color::srgba(0.32, 1.0, 0.56, 0.0)),
+            Visibility::Hidden,
+            ReclaimPopupLabel(idx),
+        ));
+    }
 }
 
 pub fn handle_sim_input(
@@ -1323,6 +1364,11 @@ pub fn step_simulation(
         rp.age += dt;
         rp.age < rp.lifetime
     });
+    runner.active_reclaim_popups.retain_mut(|pop| {
+        pop.age += dt;
+        pop.pos.y += dt * 11.5;
+        pop.age < pop.lifetime
+    });
 
     if runner.paused {
         return;
@@ -1403,9 +1449,11 @@ pub fn step_simulation(
             ref mut raw_build_completes,
             ref mut raw_nuke_alerts,
             ref mut raw_tactical_alerts,
+            ref mut raw_reclaim_popups,
             ref mut nuke_alert_timer,
             ref mut active_explosions,
             ref mut active_ripples,
+            ref mut active_reclaim_popups,
             ref mut recoil_triggers,
             ..
         } = *runner;
@@ -1422,6 +1470,24 @@ pub fn step_simulation(
         world.drain_nuke_launch_alerts(raw_nuke_alerts);
         raw_tactical_alerts.clear();
         world.drain_tactical_alerts(raw_tactical_alerts);
+        raw_reclaim_popups.clear();
+        world.drain_reclaim_popups(raw_reclaim_popups);
+
+        for rp in raw_reclaim_popups.drain(..) {
+            if !is_spectator && rp.team != 0 {
+                continue;
+            }
+            if active_reclaim_popups.len() >= MAX_RECLAIM_POPUPS {
+                active_reclaim_popups.remove(0);
+            }
+            active_reclaim_popups.push(ActiveReclaimPopup {
+                pos: Vec3::from_array(rp.pos),
+                mass: rp.mass,
+                energy: rp.energy,
+                age: 0.0,
+                lifetime: 1.35,
+            });
+        }
 
         let now_secs = time.elapsed_secs();
         if !raw_nuke_alerts.is_empty() {
@@ -3469,21 +3535,51 @@ pub fn draw_tactical_overlays(
                 }
             }
 
-            // Classic SupCom golden Veterancy chevrons (1–5 stars) floating above veteran units!
+            // Shield strength bar floating cleanly above HP bar for active/selected shielded units!
+            if u.shield_max_hp > 1.0 && (u.shield_hp < u.shield_max_hp * 0.999 || sel.selected.contains(&u.id)) {
+                let sh_ratio = (u.shield_hp / u.shield_max_hp).clamp(0.0, 1.0);
+                let bar_w = (u.radius * 2.2).clamp(11.0, 30.0);
+                let bar_y = y + h + 5.1;
+                let right_dir = Vec3::new(cam.yaw.cos(), 0.0, -cam.yaw.sin());
+                let left = Vec3::new(x, bar_y, z) - right_dir * (bar_w * 0.5);
+                let right = Vec3::new(x, bar_y, z) + right_dir * (bar_w * 0.5);
+                let fill_end = left.lerp(right, sh_ratio);
+                let sh_col = if u.shield_active {
+                    Color::linear_rgb(0.45, 3.2, 5.2)
+                } else {
+                    Color::srgba(0.42, 0.24, 0.30, 0.85)
+                };
+                gizmos.line(left, fill_end, sh_col);
+                gizmos.line(fill_end, right, Color::srgba(0.10, 0.16, 0.24, 0.80));
+            }
+
+            // Amber dashed ring & pause bars above paused factories so economy pauses read at a glance!
+            if u.factory_paused && u.team == 0 {
+                let p_y = y + h + 6.8;
+                let right_dir = Vec3::new(cam.yaw.cos(), 0.0, -cam.yaw.sin());
+                let amber = Color::linear_rgb(4.6, 2.2, 0.35);
+                for side in [-1.0f32, 1.0] {
+                    let c = Vec3::new(x, p_y, z) + right_dir * (side * 1.6);
+                    gizmos.line(c - Vec3::Y * 1.4, c + Vec3::Y * 1.4, amber);
+                }
+            }
+
+            // Classic SupCom golden Veterancy 4-point stars (1–5 stars, camera-aligned) floating above veteran units!
             if u.vet_level > 0 {
                 let stars = u.vet_level.min(5) as usize;
-                let star_y = y + h + 5.8;
-                let step_w = 2.6f32;
+                let star_y = y + h + 6.4;
+                let step_w = 2.8f32;
                 let total_w = (stars.saturating_sub(1) as f32) * step_w;
-                let gold = Color::linear_rgb(4.6, 3.4, 0.55);
+                let right_dir = Vec3::new(cam.yaw.cos(), 0.0, -cam.yaw.sin());
+                let gold = Color::linear_rgb(4.8, 3.6, 0.55);
                 for s in 0..stars {
-                    let sx = x - total_w * 0.5 + s as f32 * step_w;
-                    let tip = Vec3::new(sx, star_y + 1.15, z);
-                    let left = Vec3::new(sx - 0.9, star_y - 0.35, z);
-                    let right = Vec3::new(sx + 0.9, star_y - 0.35, z);
-                    gizmos.line(left, tip, gold);
-                    gizmos.line(tip, right, gold);
-                    gizmos.line(left, right, gold);
+                    let c = Vec3::new(x, star_y, z) + right_dir * (-total_w * 0.5 + s as f32 * step_w);
+                    let r_h = right_dir * 1.05;
+                    let r_v = Vec3::Y * 1.15;
+                    gizmos.line(c - r_v, c + r_v, gold);
+                    gizmos.line(c - r_h, c + r_h, gold);
+                    gizmos.line(c - r_h * 0.55 - r_v * 0.55, c + r_h * 0.55 + r_v * 0.55, gold);
+                    gizmos.line(c - r_h * 0.55 + r_v * 0.55, c + r_h * 0.55 - r_v * 0.55, gold);
                 }
             }
 
@@ -3672,6 +3768,51 @@ pub fn update_adaptive_music(
         *smooth_intensity,
         pause.open || runner.paused,
     );
+}
+
+/// Project active floating `+Mass` / `+Energy` reclaim callouts to crisp fading screen-space labels!
+pub fn update_reclaim_popups_ui(
+    lobby: Res<LobbyState>,
+    runner: Res<SimRunner>,
+    cam_q: Query<(&StrategicCamera, &Camera, &GlobalTransform)>,
+    mut labels_q: Query<(
+        &ReclaimPopupLabel,
+        &mut Node,
+        &mut Text,
+        &mut TextColor,
+        &mut Visibility,
+    )>,
+) {
+    let Ok((rig, camera, global_tf)) = cam_q.get_single() else {
+        return;
+    };
+    let show_any = !lobby.in_lobby && rig.distance < StrategicCamera::ICON_LOD_DISTANCE;
+    for (slot, mut node, mut text, mut color, mut vis) in labels_q.iter_mut() {
+        if !show_any {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+        if let Some(pop) = runner.active_reclaim_popups.get(slot.0) {
+            if let Ok(vp) = camera.world_to_viewport(global_tf, pop.pos) {
+                let alpha = (1.0 - pop.age / pop.lifetime).clamp(0.0, 1.0);
+                node.left = Val::Px(vp.x - 22.0);
+                node.top = Val::Px(vp.y - 10.0);
+                if pop.mass > 0 && pop.energy > 0 {
+                    **text = format!("+{}M +{}E", pop.mass, pop.energy);
+                    *color = TextColor(Color::srgba(0.38, 1.0, 0.62, alpha));
+                } else if pop.mass > 0 {
+                    **text = format!("+{}M", pop.mass);
+                    *color = TextColor(Color::srgba(0.28, 1.0, 0.56, alpha));
+                } else {
+                    **text = format!("+{}E", pop.energy);
+                    *color = TextColor(Color::srgba(1.0, 0.86, 0.28, alpha));
+                }
+                *vis = Visibility::Visible;
+                continue;
+            }
+        }
+        *vis = Visibility::Hidden;
+    }
 }
 
 pub fn update_hud(

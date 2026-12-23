@@ -238,7 +238,34 @@ pub fn handle_selection_and_orders(
         }
     }
 
-    // 5. Control Groups (`Ctrl + 1..9` saves; `1..9` recalls, double-tap centers camera!).
+    // 5. Camera Bookmarks (`Shift+Alt+1..4` saves; `Alt+1..4` jumps) & Control Groups (`Ctrl+1..9` saves; `1..9` recalls).
+    let bm_keys = [
+        KeyCode::Digit1,
+        KeyCode::Digit2,
+        KeyCode::Digit3,
+        KeyCode::Digit4,
+    ];
+    for (slot, &key) in bm_keys.iter().enumerate() {
+        if alt && keys.just_pressed(key) {
+            if shift {
+                rig.bookmarks[slot] = Some((rig.focus, rig.target_distance, rig.yaw));
+                runner.replay_saved_msg = Some(format!(
+                    "Camera Bookmark #{} saved (Alt+{} to jump)",
+                    slot + 1,
+                    slot + 1
+                ));
+                audio.play_order_confirm(runner.world.factions[0]);
+            } else if let Some((bm_focus, bm_dist, bm_yaw)) = rig.bookmarks[slot] {
+                rig.focus = bm_focus;
+                rig.target_distance = bm_dist;
+                rig.distance = bm_dist;
+                rig.zoom_focus_pull = Vec2::ZERO;
+                rig.yaw = bm_yaw;
+                audio.play_ui(SfxKind::UiClick, 0.26);
+            }
+        }
+    }
+
     let has_builder_or_factory = runner.snapshot.iter().any(|u| {
         u.team == 0
             && sel.selected.contains(&u.id)
@@ -256,6 +283,9 @@ pub fn handle_selection_and_orders(
         KeyCode::Digit9,
     ];
     for (slot, &key) in cg_keys.iter().enumerate() {
+        if alt {
+            continue;
+        }
         if ctrl && keys.just_pressed(key) {
             sel.control_groups[slot] = sel.selected.iter().copied().collect();
         } else if !ctrl && !has_builder_or_factory && keys.just_pressed(key) {
@@ -452,7 +482,7 @@ pub fn handle_selection_and_orders(
                         let dest = Vec2::new(hit.x.clamp(20.0, max_c), hit.z.clamp(20.0, max_c));
                         if !mobile.is_empty() {
                             runner.issue_attack_move(mobile, dest, shift);
-                            audio.play_ui(SfxKind::UiClick, 0.34);
+                            audio.play_order_confirm(runner.world.factions[0]);
                         }
                     }
                 }
@@ -462,7 +492,7 @@ pub fn handle_selection_and_orders(
                         let dest = Vec2::new(hit.x.clamp(20.0, max_c), hit.z.clamp(20.0, max_c));
                         if !mobile.is_empty() {
                             runner.issue_patrol(mobile, dest, shift);
-                            audio.play_ui(SfxKind::UiClick, 0.34);
+                            audio.play_order_confirm(runner.world.factions[0]);
                         }
                     }
                 }
@@ -484,7 +514,7 @@ pub fn handle_selection_and_orders(
                         if let Some((target_id, _)) = best_ally {
                             if !mobile.is_empty() {
                                 runner.issue_guard(mobile, target_id, shift);
-                                audio.play_ui(SfxKind::UiClick, 0.34);
+                                audio.play_order_confirm(runner.world.factions[0]);
                             }
                         }
                     }
@@ -725,11 +755,29 @@ pub fn handle_selection_and_orders(
                     let is_double = sel.last_click_kind == Some(kind)
                         && (now - sel.last_click_time) <= DOUBLE_CLICK_SECS;
                     if is_double {
+                        // Double-click selects all friendly units of the same type currently on screen
+                        // (hold Ctrl + double-click to select EVERY unit of that type across the whole map!).
+                        let win_w = window.width();
+                        let win_h = window.height();
                         for u in &runner.snapshot {
                             if u.team == 0 && u.kind == kind {
-                                sel.selected.insert(u.id);
+                                if ctrl {
+                                    sel.selected.insert(u.id);
+                                } else {
+                                    let wp = Vec3::new(u.pos[0], u.pos[1] + 3.0, u.pos[2]);
+                                    if let Ok(vp) = camera.world_to_viewport(global_tf, wp) {
+                                        if vp.x >= 0.0
+                                            && vp.x <= win_w
+                                            && vp.y >= 0.0
+                                            && vp.y <= win_h
+                                        {
+                                            sel.selected.insert(u.id);
+                                        }
+                                    }
+                                }
                             }
                         }
+                        sel.selected.insert(uid);
                     } else {
                         sel.selected.insert(uid);
                     }
@@ -797,7 +845,7 @@ pub fn handle_selection_and_orders(
                 let la = Vec2::new(a.x.clamp(20.0, max_c), a.z.clamp(20.0, max_c));
                 let lb = Vec2::new(b.x.clamp(20.0, max_c), b.z.clamp(20.0, max_c));
                 runner.issue_move_formation(mobile, la, lb, shift, alt);
-                audio.play_ui(SfxKind::UiClick, 0.35);
+                audio.play_order_confirm(runner.world.factions[0]);
                 return;
             }
         }
@@ -832,7 +880,7 @@ pub fn handle_selection_and_orders(
                 }
                 if let Some((enemy_id, _)) = best_enemy {
                     runner.issue_attack_unit(armed, enemy_id, shift);
-                    audio.play_ui(SfxKind::UiClick, 0.35);
+                    audio.play_order_confirm(runner.world.factions[0]);
                     handled_context = true;
                 }
             }
@@ -928,7 +976,7 @@ pub fn handle_selection_and_orders(
                 let dest = Vec2::new(hit.x.clamp(20.0, max_c), hit.z.clamp(20.0, max_c));
                 if !factories.is_empty() {
                     runner.issue_set_factory_rally(factories, dest);
-                    audio.play_ui(SfxKind::UiClick, 0.30);
+                    audio.play_order_confirm(runner.world.factions[0]);
                 }
                 if !mobile.is_empty() {
                     if alt {
@@ -936,7 +984,7 @@ pub fn handle_selection_and_orders(
                     } else {
                         runner.issue_move_units(mobile, dest, shift);
                     }
-                    audio.play_ui(SfxKind::UiClick, 0.30);
+                    audio.play_order_confirm(runner.world.factions[0]);
                 }
             }
         }

@@ -198,6 +198,10 @@ pub enum CommandKind {
     ToggleFactoryRepeat {
         factories: Vec<EntityId>,
     },
+    /// Pause/Resume factory production without losing queue or progress (consumes 0 M/E while paused).
+    ToggleFactoryPause {
+        factories: Vec<EntityId>,
+    },
     /// Upgrade completed T1 structures (Mass Extractor, Land/Air/Naval Factory) in-place to Tier 2!
     UpgradeStructures {
         structures: Vec<EntityId>,

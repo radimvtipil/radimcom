@@ -311,6 +311,12 @@ pub struct InspectorPanelNode;
 #[derive(Component)]
 pub struct InspectorPanelText;
 
+#[derive(Component)]
+pub struct StrategicTrackerNode;
+
+#[derive(Component)]
+pub struct StrategicTrackerText;
+
 pub fn setup_economy_hud(mut commands: Commands) {
     // Top-right SupCom-style streaming Mass & Energy bar.
     commands
@@ -564,6 +570,36 @@ pub fn setup_economy_hud(mut commands: Commands) {
                 },
                 TextColor(Color::srgb(0.88, 0.95, 1.0)),
                 InspectorPanelText,
+            ));
+        });
+
+    // Live T4 Experimental & Strategic Nuke Construction Tracker (top-right, below economy/scoreboard).
+    commands
+        .spawn((
+            Node {
+                display: Display::None,
+                position_type: PositionType::Absolute,
+                top: Val::Px(132.0),
+                right: Val::Px(12.0),
+                width: Val::Px(330.0),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(Val::Px(8.0)),
+                border: UiRect::all(Val::Px(1.2)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.05, 0.06, 0.11, 0.88)),
+            BorderColor(Color::srgba(1.0, 0.72, 0.24, 0.78)),
+            StrategicTrackerNode,
+        ))
+        .with_children(|card| {
+            card.spawn((
+                Text::new(""),
+                TextFont {
+                    font_size: 12.0,
+                    ..default()
+                },
+                TextColor(Color::srgb(1.0, 0.92, 0.68)),
+                StrategicTrackerText,
             ));
         });
 }
@@ -1348,9 +1384,10 @@ pub fn handle_build_and_factory_input(
         let active_tab = build_state.active_tab.clamp_to_max(max_tier, false);
         let roster: &[UnitKind] = factory_tab_items(first_kind, active_tab);
         let repeat_slot = roster.len();
+        let pause_slot = repeat_slot + 1;
         let upgradeable = selected_upgradeable(&runner, &sel);
         let upgrade_slot = if !upgradeable.is_empty() {
-            Some(repeat_slot + 1)
+            Some(pause_slot + 1)
         } else {
             None
         };
@@ -1367,6 +1404,18 @@ pub fn handle_build_and_factory_input(
         if keys.just_pressed(KeyCode::KeyT) {
             runner.issue_toggle_factory_repeat(factories.clone());
         }
+        let all_static_fac = factories.iter().all(|fid| {
+            runner
+                .snapshot
+                .iter()
+                .find(|u| u.id == *fid)
+                .map(|u| u.kind.blueprint().is_structure)
+                .unwrap_or(true)
+        });
+        if all_static_fac && !ctrl && keys.just_pressed(KeyCode::KeyP) {
+            runner.issue_toggle_factory_pause(factories.clone());
+            audio.play_ui(SfxKind::UiClick, 0.30);
+        }
         if keys.just_pressed(KeyCode::KeyU) && !upgradeable.is_empty() {
             runner.issue_upgrade_structures(upgradeable.clone());
             audio.play_ui(SfxKind::UiClick, 0.34);
@@ -1379,6 +1428,9 @@ pub fn handle_build_and_factory_input(
                 audio.play_ui(SfxKind::UiClick, 0.30);
             } else if slot == repeat_slot {
                 runner.issue_toggle_factory_repeat(factories.clone());
+                audio.play_ui(SfxKind::UiClick, 0.30);
+            } else if slot == pause_slot {
+                runner.issue_toggle_factory_pause(factories.clone());
                 audio.play_ui(SfxKind::UiClick, 0.30);
             } else if upgrade_slot == Some(slot) {
                 runner.issue_upgrade_structures(upgradeable);
@@ -2525,16 +2577,17 @@ pub fn update_economy_and_context_hud(
     } else if !factories.is_empty() {
         let first = runner.snapshot.iter().find(|u| u.id == factories[0]);
         let first_kind = first.map(|f| f.kind).unwrap_or(UnitKind::LandFactory);
-        let (q_len, rep, prog, up_prog) = first
+        let (q_len, rep, fac_paused, prog, up_prog) = first
             .map(|f| {
                 (
                     f.factory_queue_len,
                     f.factory_repeat,
+                    f.factory_paused,
                     (f.factory_progress * 100.0) as i32,
                     (f.upgrade_progress * 100.0) as i32,
                 )
             })
-            .unwrap_or((0, false, 0, 0));
+            .unwrap_or((0, false, false, 0, 0));
         let roster: &[UnitKind] = factory_tab_items(first_kind, active_tab);
         let title = match first_kind {
             UnitKind::T2LandFactory => "T2 LAND FACTORY HQ",
@@ -2555,9 +2608,10 @@ pub fn update_economy_and_context_hud(
             _ => "LAND FACTORY",
         };
         let repeat_slot = roster.len();
+        let pause_slot = repeat_slot + 1;
         let upgradeable = selected_upgradeable(&runner, &sel);
         let upgrade_slot = if !upgradeable.is_empty() {
-            Some(repeat_slot + 1)
+            Some(pause_slot + 1)
         } else {
             None
         };
@@ -2576,17 +2630,19 @@ pub fn update_economy_and_context_hud(
             } else {
                 String::new()
             };
+            let pause_tag = if fac_paused { "  |  [PAUSED]" } else { "" };
             **ctx_text = format!(
-                "{} [{}] ({})  |  Queue: {}  |  {}%{}  |  Shift=x5  |  RMB=Rally",
+                "{} [{}] ({})  |  Queue: {}  |  {}%{}{}  |  Shift=x5  |  RMB=Rally",
                 title,
                 active_tab.title(),
                 factories.len(),
                 q_len,
                 prog,
+                pause_tag,
                 up_tag
             );
         }
-        let max_vis = upgrade_slot.unwrap_or(repeat_slot);
+        let max_vis = upgrade_slot.unwrap_or(pause_slot);
         for (row_idx, mut row_node) in row_node_q.iter_mut().enumerate() {
             row_node.display = if row_idx == 0 || max_vis >= 7 {
                 Display::Flex
@@ -2599,6 +2655,8 @@ pub fn update_economy_and_context_hud(
                 btn_node.display = Display::Flex;
                 *border = if slot.0 == repeat_slot && rep {
                     BorderColor(Color::srgb(0.28, 1.0, 0.62))
+                } else if slot.0 == pause_slot && fac_paused {
+                    BorderColor(Color::srgb(1.0, 0.42, 0.24))
                 } else if upgrade_slot == Some(slot.0) {
                     BorderColor(Color::srgb(1.0, 0.78, 0.24))
                 } else {
@@ -2616,6 +2674,12 @@ pub fn update_economy_and_context_hud(
                     "[T] Repeat: ON".into()
                 } else {
                     "[T] Repeat: OFF".into()
+                };
+            } else if lbl.0 == pause_slot {
+                **text = if fac_paused {
+                    "[P] RESUME".into()
+                } else {
+                    "[P] Pause".into()
                 };
             } else if upgrade_slot == Some(lbl.0) {
                 **text = upgrade_label.clone();
@@ -2783,16 +2847,37 @@ pub fn update_economy_and_context_hud(
     }
 }
 
-fn format_blueprint_tooltip(kind: UnitKind, faction: Faction) -> String {
+fn fmt_eta(secs: f32) -> String {
+    let s = secs.ceil().max(1.0) as u32;
+    if s >= 60 {
+        format!("{}:{:02}", s / 60, s % 60)
+    } else {
+        format!("0:{:02}", s)
+    }
+}
+
+fn format_blueprint_tooltip(kind: UnitKind, faction: Faction, active_bp: Option<f32>) -> String {
     let bp = kind.blueprint_for(faction);
     let tier = kind.tech_level();
-    let mut lines = Vec::with_capacity(5);
+    let mut lines = Vec::with_capacity(6);
     lines.push(format!("{}  [T{}]", bp.name, tier));
     if bp.mass_cost > 0 {
         lines.push(format!(
             "Cost: {} M  |  {} E  |  {} BT",
             bp.mass_cost, bp.energy_cost, bp.build_time
         ));
+        if let Some(power) = active_bp.filter(|&v| v > 0.1) {
+            let secs = (bp.build_time.max(1) as f32) / power;
+            let m_drain = bp.mass_cost as f32 / secs.max(0.1);
+            let e_drain = bp.energy_cost as f32 / secs.max(0.1);
+            lines.push(format!(
+                "ETA: {}  |  Drain: -{:.1} M/s, -{:.0} E/s  ({:.0} BP)",
+                fmt_eta(secs),
+                m_drain,
+                e_drain,
+                power
+            ));
+        }
     }
     let mut stats = format!("HP: {:.0}", bp.max_hp.to_f32());
     if let Some((sh_max, sh_r, sh_reg)) = kind.shield_spec() {
@@ -2836,18 +2921,120 @@ fn format_blueprint_tooltip(kind: UnitKind, faction: Faction) -> String {
     lines.join("\n")
 }
 
-/// Update the ACU Commander Enhancement bar (`[H]/[J]/[K]`) and the live Hover Tooltip & Unit Inspector card!
+/// Update the ACU Commander Enhancement bar (`[H]/[J]/[K]`), live Hover Tooltip, Unit Inspector, & T4/Nuke Tracker!
+#[allow(clippy::too_many_arguments)]
 pub fn update_inspector_and_acu_upgrade_hud(
     lobby: Res<LobbyState>,
     runner: Res<SimRunner>,
     sel: Res<SelectionState>,
     build_state: Res<BuildPlacementState>,
-    mut acu_row_q: Query<&mut Node, (With<AcuUpgradeRow>, Without<InspectorPanelNode>)>,
+    mut acu_row_q: Query<
+        &mut Node,
+        (
+            With<AcuUpgradeRow>,
+            Without<InspectorPanelNode>,
+            Without<StrategicTrackerNode>,
+        ),
+    >,
     mut acu_btn_q: Query<(&AcuUpgradeButton, &mut BorderColor)>,
-    mut acu_lbl_q: Query<(&AcuUpgradeLabel, &mut Text), Without<InspectorPanelText>>,
-    mut insp_node_q: Query<&mut Node, (With<InspectorPanelNode>, Without<AcuUpgradeRow>)>,
-    mut insp_text_q: Query<&mut Text, (With<InspectorPanelText>, Without<AcuUpgradeLabel>)>,
+    mut acu_lbl_q: Query<
+        (&AcuUpgradeLabel, &mut Text),
+        (Without<InspectorPanelText>, Without<StrategicTrackerText>),
+    >,
+    mut insp_node_q: Query<
+        &mut Node,
+        (
+            With<InspectorPanelNode>,
+            Without<AcuUpgradeRow>,
+            Without<StrategicTrackerNode>,
+        ),
+    >,
+    mut insp_text_q: Query<
+        &mut Text,
+        (
+            With<InspectorPanelText>,
+            Without<AcuUpgradeLabel>,
+            Without<StrategicTrackerText>,
+        ),
+    >,
+    mut track_node_q: Query<
+        &mut Node,
+        (
+            With<StrategicTrackerNode>,
+            Without<AcuUpgradeRow>,
+            Without<InspectorPanelNode>,
+        ),
+    >,
+    mut track_text_q: Query<
+        &mut Text,
+        (
+            With<StrategicTrackerText>,
+            Without<AcuUpgradeLabel>,
+            Without<InspectorPanelText>,
+        ),
+    >,
 ) {
+    // 0. Sync Live T4 Experimental & Strategic Nuke Construction Tracker (also visible in Spectator mode!).
+    if let (Ok(mut t_node), Ok(mut t_text)) =
+        (track_node_q.get_single_mut(), track_text_q.get_single_mut())
+    {
+        if lobby.in_lobby {
+            t_node.display = Display::None;
+        } else {
+            const TEAM_TAGS: [&str; 8] = ["BLU", "RED", "EMR", "GLD", "VLT", "ORG", "TEL", "PNK"];
+            let mut entries: Vec<String> = Vec::new();
+            for u in &runner.snapshot {
+                if !runner.spectator && u.team != 0 {
+                    continue;
+                }
+                let prefix = if runner.spectator {
+                    format!("[{}] ", TEAM_TAGS[u.team as usize % 8])
+                } else {
+                    String::new()
+                };
+                if u.kind.is_experimental() && u.build_progress < 0.999 {
+                    let pct = (u.build_progress * 100.0).clamp(0.0, 99.0) as i32;
+                    let filled = ((pct as usize) / 10).min(10);
+                    let bar: String = (0..10).map(|k| if k < filled { '#' } else { '-' }).collect();
+                    entries.push(format!(
+                        "{}T4 {}: [{}] {:>2}%",
+                        prefix,
+                        u.kind.blueprint_for(u.faction).name,
+                        bar,
+                        pct
+                    ));
+                } else if matches!(u.kind, UnitKind::NukeSilo | UnitKind::YolonaOss)
+                    && u.build_progress >= 0.999
+                {
+                    let label = if u.kind == UnitKind::YolonaOss {
+                        "Yolona Oss"
+                    } else {
+                        "Nuke Silo"
+                    };
+                    if u.nuke_stock > 0 && u.nuke_charge <= 0.01 {
+                        entries.push(format!(
+                            "{}{}: {}/3 ARMED [N]",
+                            prefix, label, u.nuke_stock
+                        ));
+                    } else if u.nuke_charge > 0.005 {
+                        let pct = (u.nuke_charge * 100.0).clamp(0.0, 99.0) as i32;
+                        entries.push(format!(
+                            "{}{} Loading: {}% ({}/3 ready)",
+                            prefix, label, pct, u.nuke_stock
+                        ));
+                    }
+                }
+            }
+            if entries.is_empty() {
+                t_node.display = Display::None;
+            } else {
+                entries.truncate(6);
+                t_node.display = Display::Flex;
+                **t_text = format!("STRATEGIC TRACKER\n{}", entries.join("\n"));
+            }
+        }
+    }
+
     let hide_all = lobby.in_lobby || runner.spectator;
 
     // 1. Sync ACU Commander Enhancement strip when the player's ACU is selected!
@@ -2938,6 +3125,12 @@ pub fn update_inspector_and_acu_upgrade_hud(
     // Priority B: Hovered Build / Template / Factory Command Button blueprint tooltip!
     let builders = selected_builders(&runner, &sel);
     let factories = selected_factories(&runner, &sel);
+    let bp_mult = if runner.world.mods.build_power_2x { 2.0 } else { 1.0 };
+    let total_builder_bp: f32 = builders
+        .iter()
+        .filter_map(|bid| runner.world.find_index(*bid))
+        .map(|idx| runner.world.unit_build_power(idx).to_f32())
+        .sum();
     if let Some(slot) = build_state.hovered_slot {
         let pf = runner.world.team_faction(0);
         if !builders.is_empty() {
@@ -2946,19 +3139,32 @@ pub fn update_inspector_and_acu_upgrade_hud(
             if tab == BuildTierTab::Templates {
                 let tmpls = available_templates(mt);
                 if let Some(&t) = tmpls.get(slot) {
+                    let total_bt: i32 = t
+                        .layout()
+                        .iter()
+                        .map(|(k, _, _)| k.blueprint_for(pf).build_time)
+                        .sum();
+                    let eta_note = if total_builder_bp > 0.1 {
+                        format!("  |  ETA: {}", fmt_eta(total_bt as f32 / total_builder_bp))
+                    } else {
+                        String::new()
+                    };
                     card_node.display = Display::Flex;
                     **card_text = format!(
-                        "BASE TEMPLATE — {}\nTotal Cost: {} M  |  {} Structures\n{}",
+                        "BASE TEMPLATE — {}\nTotal Cost: {} M  |  {} Structures{}\n{}",
                         t.name(),
                         t.total_mass_cost(pf),
                         t.layout().len(),
+                        eta_note,
                         t.description()
                     );
                     return;
                 }
             }
         }
+        let mut active_bp: Option<f32> = None;
         let hovered_kind: Option<UnitKind> = if !builders.is_empty() {
+            active_bp = Some(total_builder_bp);
             let mt = builder_max_tier(&runner, &sel);
             let tab = build_state.active_tab.clamp_to_max(mt, true);
             builder_tab_items(tab, pf).get(slot).copied()
@@ -2969,12 +3175,13 @@ pub fn update_inspector_and_acu_upgrade_hud(
                 .find(|u| u.id == factories[0])
                 .map(|u| u.kind)
                 .unwrap_or(UnitKind::LandFactory);
+            active_bp = Some(first_kind.blueprint().build_power.to_f32() * bp_mult);
             let mt = factory_max_tier(first_kind);
             let tab = build_state.active_tab.clamp_to_max(mt, false);
             let roster = factory_tab_items(first_kind, tab);
             if slot < roster.len() {
                 Some(roster[slot])
-            } else if slot == roster.len() + 1 {
+            } else if slot == roster.len() + 2 {
                 first_kind.upgrade_target()
             } else {
                 None
@@ -2982,18 +3189,18 @@ pub fn update_inspector_and_acu_upgrade_hud(
         } else {
             let upgradeable = selected_upgradeable(&runner, &sel);
             if slot == 0 && !upgradeable.is_empty() {
-                runner
-                    .snapshot
-                    .iter()
-                    .find(|u| u.id == upgradeable[0])
-                    .and_then(|u| u.kind.upgrade_target())
+                let first_u = runner.snapshot.iter().find(|u| u.id == upgradeable[0]);
+                active_bp = first_u.map(|u| {
+                    u.kind.blueprint().build_power.to_f32().max(10.0) * bp_mult
+                });
+                first_u.and_then(|u| u.kind.upgrade_target())
             } else {
                 None
             }
         };
         if let Some(kind) = hovered_kind {
             card_node.display = Display::Flex;
-            **card_text = format_blueprint_tooltip(kind, pf);
+            **card_text = format_blueprint_tooltip(kind, pf, active_bp);
             return;
         }
     }

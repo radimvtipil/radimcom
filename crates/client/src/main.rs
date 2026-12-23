@@ -36,7 +36,8 @@ use minimap::{handle_minimap_input, setup_minimap, update_minimap_texture};
 use pause_menu::{setup_pause_menu_ui, update_pause_menu_ui, PauseMenuState};
 use render::{
     draw_tactical_overlays, handle_sim_input, rebuild_map_visuals_if_needed, setup_scene,
-    step_simulation, sync_unit_visuals, update_adaptive_music, update_hud, SimRunner,
+    step_simulation, sync_unit_visuals, update_adaptive_music, update_hud,
+    update_reclaim_popups_ui, SimRunner,
 };
 use score_screen::{
     handle_score_screen_interactions, setup_score_screen_ui, update_score_screen_ui,
@@ -562,6 +563,7 @@ fn main() {
                     draw_build_ghost,
                     draw_selection_and_waypoints,
                     update_adaptive_music,
+                    update_reclaim_popups_ui,
                     update_hud,
                     update_score_screen_ui,
                     update_economy_and_context_hud,

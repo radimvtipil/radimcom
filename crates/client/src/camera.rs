@@ -30,6 +30,8 @@ pub struct StrategicCamera {
     pub shake_trauma: f32,
     /// Running oscillator clock for crisp explosion shake.
     pub shake_time: f32,
+    /// Saved tactical camera bookmarks (`Shift+Alt+1..4` save, `Alt+1..4` jump).
+    pub bookmarks: [Option<(Vec2, f32, f32)>; 4],
 }
 
 impl Default for StrategicCamera {
@@ -44,6 +46,7 @@ impl Default for StrategicCamera {
             yaw: 0.0,
             shake_trauma: 0.0,
             shake_time: 0.0,
+            bookmarks: [None; 4],
         }
     }
 }

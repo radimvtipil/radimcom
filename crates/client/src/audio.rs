@@ -50,9 +50,13 @@ pub enum SfxKind {
     BuildCompleteCybran = 30,
     BuildCompleteAeon = 31,
     BuildCompleteSeraphim = 32,
+    OrderConfirmUef = 33,
+    OrderConfirmCybran = 34,
+    OrderConfirmAeon = 35,
+    OrderConfirmSeraphim = 36,
 }
 
-const SFX_COUNT: usize = 33;
+const SFX_COUNT: usize = 37;
 
 struct PlayRequest {
     kind: SfxKind,
@@ -321,6 +325,17 @@ impl AudioEngine {
     /// Play a non-spatial UI sound effect.
     pub fn play_ui(&mut self, kind: SfxKind, gain: f32) {
         self.play_throttled(kind, gain, 0.0, 45);
+    }
+
+    /// Play a crisp faction-flavored tactical order confirmation tone.
+    pub fn play_order_confirm(&mut self, faction: Faction) {
+        let sfx = match faction {
+            Faction::Uef => SfxKind::OrderConfirmUef,
+            Faction::Cybran => SfxKind::OrderConfirmCybran,
+            Faction::Aeon => SfxKind::OrderConfirmAeon,
+            Faction::Seraphim => SfxKind::OrderConfirmSeraphim,
+        };
+        self.play_throttled(sfx, 0.34, 0.0, 50);
     }
 
     /// Play a 3D world sound effect attenuated by distance from camera & panned in stereo.
@@ -893,6 +908,52 @@ fn build_sfx_bank() -> Vec<Vec<f32>> {
         })
         .collect();
 
+    // 33: UEF Tactical Order Confirm (crisp military dual-pip)
+    let order_confirm_uef: Vec<f32> = (0..(sr * 0.075) as usize)
+        .map(|i| {
+            let t = i as f32 / sr;
+            let (f, lt) = if t < 0.032 { (680.0, t) } else { (920.0, t - 0.032) };
+            let env = (-lt * 55.0).exp();
+            (std::f32::consts::TAU * f * t).sin() * env * 0.28
+        })
+        .collect();
+
+    // 34: Cybran Tactical Order Confirm (tight cyber-synth downward-upward chirp)
+    let order_confirm_cybran: Vec<f32> = (0..(sr * 0.08) as usize)
+        .map(|i| {
+            let t = i as f32 / sr;
+            let f = 520.0 + 460.0 * (t / 0.08);
+            let env = (1.0 - (-t * 220.0).exp()) * (-t * 42.0).exp();
+            let ph = std::f32::consts::TAU * f * t;
+            (ph.sin() * 0.65 + (ph * 2.0).sin() * 0.28) * env * 0.26
+        })
+        .collect();
+
+    // 35: Aeon Tactical Order Confirm (soft crystalline harmonic ping)
+    let order_confirm_aeon: Vec<f32> = (0..(sr * 0.11) as usize)
+        .map(|i| {
+            let t = i as f32 / sr;
+            let env = (1.0 - (-t * 180.0).exp()) * (-t * 26.0).exp();
+            ((std::f32::consts::TAU * 880.0 * t).sin() * 0.62
+                + (std::f32::consts::TAU * 1320.0 * t).sin() * 0.34)
+                * env
+                * 0.24
+        })
+        .collect();
+
+    // 36: Seraphim Tactical Order Confirm (warm alien resonant two-note chime)
+    let order_confirm_seraphim: Vec<f32> = (0..(sr * 0.11) as usize)
+        .map(|i| {
+            let t = i as f32 / sr;
+            let (f, lt) = if t < 0.048 { (587.33, t) } else { (783.99, t - 0.048) };
+            let env = (1.0 - (-lt * 160.0).exp()) * (-lt * 28.0).exp();
+            ((std::f32::consts::TAU * f * t).sin() * 0.68
+                + (std::f32::consts::TAU * (f * 1.5) * t).sin() * 0.26)
+                * env
+                * 0.25
+        })
+        .collect();
+
     vec![
         plasma,
         shell,
@@ -927,5 +988,9 @@ fn build_sfx_bank() -> Vec<Vec<f32>> {
         build_complete_cybran,
         build_complete_aeon,
         build_complete_seraphim,
+        order_confirm_uef,
+        order_confirm_cybran,
+        order_confirm_aeon,
+        order_confirm_seraphim,
     ]
 }
