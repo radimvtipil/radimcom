@@ -364,7 +364,7 @@ pub fn setup_lobby_ui(mut commands: Commands, lobby: Res<LobbyState>) {
             .with_children(|card| {
                 // Header
                 card.spawn((
-                    Text::new("RADIM COMMANDER — SKIRMISH LOBBY"),
+                    Text::new("RADIM COMMANDER - SKIRMISH LOBBY"),
                     TextFont {
                         font_size: 20.0,
                         ..default()
@@ -373,7 +373,7 @@ pub fn setup_lobby_ui(mut commands: Commands, lobby: Res<LobbyState>) {
                 ));
                 card.spawn((
                     Text::new(format!(
-                        "Map: {} — {}  •  All 4 Factions (UEF • Cybran • Aeon • Seraphim)",
+                        "Map: {} - {}  |  All 4 Factions (UEF / Cybran / Aeon / Seraphim)",
                         lobby.map_preset.label(),
                         lobby.map_preset.subtitle()
                     )),
@@ -463,7 +463,7 @@ pub fn setup_lobby_ui(mut commands: Commands, lobby: Res<LobbyState>) {
                 });
 
                 // Row 2: Factions (Player & AI)
-                spawn_section_label(card, "FACTIONS (UEF • CYBRAN • AEON • SERAPHIM — FORGED ALLIANCE T1–T4)");
+                spawn_section_label(card, "FACTIONS (UEF / CYBRAN / AEON / SERAPHIM - FORGED ALLIANCE T1-T4)");
                 card.spawn(Node {
                     flex_direction: FlexDirection::Row,
                     flex_wrap: FlexWrap::Wrap,
@@ -814,7 +814,7 @@ pub fn setup_lobby_ui(mut commands: Commands, lobby: Res<LobbyState>) {
                         });
 
                     footer_col.spawn((
-                        Text::new("[Enter] Launch   •   [Esc] Pause Menu   •   [F9] QuickSave   •   [F5] Save Replay   •   [F10] Lobby   •   [F11] Fullscreen"),
+                        Text::new("[Enter] Launch  |  [Esc] Pause Menu  |  [F9] QuickSave  |  [F5] Save Replay  |  [F10] Lobby  |  [F11] Fullscreen"),
                         TextFont {
                             font_size: 11.5,
                             ..default()
@@ -1192,7 +1192,7 @@ pub fn update_lobby_ui(
     if let Ok(mut sub) = map_sub_q.get_single_mut() {
         if lobby.map_preset.is_procedural() {
             **sub = format!(
-                "Map: {} (Seed #{} • {}) — {}",
+                "Map: {} (Seed #{} | {}) - {}",
                 lobby.map_preset.label(),
                 lobby.map_seed,
                 lobby.biome.label(),
@@ -1200,7 +1200,7 @@ pub fn update_lobby_ui(
             );
         } else {
             **sub = format!(
-                "Map: {} ({}) — {}",
+                "Map: {} ({}) - {}",
                 lobby.map_preset.label(),
                 lobby.biome.label(),
                 lobby.map_preset.subtitle()
@@ -1219,7 +1219,7 @@ pub fn update_lobby_ui(
             None => "Sandbox",
         };
         let slot1_str = if lobby.spectator {
-            format!("{} [{} • {}]", ai_name, factions[0].short_tag(), pers[0].label())
+            format!("{} [{} / {}]", ai_name, factions[0].short_tag(), pers[0].label())
         } else {
             format!("YOU [{}]", factions[0].short_tag())
         };
@@ -1230,10 +1230,10 @@ pub fn update_lobby_ui(
         };
         let roster = match lobby.mode {
             GameMode::Skirmish1v1 => format!(
-                "SLOT 1 [NW • BLUE]    :  {:<26}—  TEAM 1{}\n\
-                 SLOT 2 [SE • RED]     :  {} [{} • {}]  —  TEAM 2\n\
-                 SLOT 3 [SW • EMERALD] :  (Empty — Expansion Base)\n\
-                 SLOT 4 [NE • GOLD]    :  (Empty — Expansion Base)",
+                "SLOT 1 [NW | BLUE]    :  {:<26}-  TEAM 1{}\n\
+                 SLOT 2 [SE | RED]     :  {} [{} / {}]  -  TEAM 2\n\
+                 SLOT 3 [SW | EMERALD] :  (Empty - Expansion Base)\n\
+                 SLOT 4 [NE | GOLD]    :  (Empty - Expansion Base)",
                 slot1_str,
                 spec_note,
                 ai_name,
@@ -1241,10 +1241,10 @@ pub fn update_lobby_ui(
                 pers[1].label()
             ),
             GameMode::Skirmish2v2 => format!(
-                "SLOT 1 [NW • BLUE]    :  {:<26}—  TEAM 1 (Shared Intel){}\n\
-                 SLOT 3 [SW • EMERALD] :  {} [{} • {}]  —  TEAM 1 (Allied AI!)\n\
-                 SLOT 2 [SE • RED]     :  {} [{} • {}]  —  TEAM 2\n\
-                 SLOT 4 [NE • GOLD]    :  {} [{} • {}]  —  TEAM 2",
+                "SLOT 1 [NW | BLUE]    :  {:<26}-  TEAM 1 (Shared Intel){}\n\
+                 SLOT 3 [SW | EMERALD] :  {} [{} / {}]  -  TEAM 1 (Allied AI!)\n\
+                 SLOT 2 [SE | RED]     :  {} [{} / {}]  -  TEAM 2\n\
+                 SLOT 4 [NE | GOLD]    :  {} [{} / {}]  -  TEAM 2",
                 slot1_str,
                 spec_note,
                 ai_name,
@@ -1258,10 +1258,10 @@ pub fn update_lobby_ui(
                 pers[3].label()
             ),
             GameMode::FreeForAll4P => format!(
-                "SLOT 1 [NW • BLUE]    :  {:<26}—  FFA{}\n\
-                 SLOT 2 [SE • RED]     :  {} [{} • {}]  —  FFA\n\
-                 SLOT 3 [SW • EMERALD] :  {} [{} • {}]  —  FFA\n\
-                 SLOT 4 [NE • GOLD]    :  {} [{} • {}]  —  FFA",
+                "SLOT 1 [NW | BLUE]    :  {:<26}-  FFA{}\n\
+                 SLOT 2 [SE | RED]     :  {} [{} / {}]  -  FFA\n\
+                 SLOT 3 [SW | EMERALD] :  {} [{} / {}]  -  FFA\n\
+                 SLOT 4 [NE | GOLD]    :  {} [{} / {}]  -  FFA",
                 slot1_str,
                 spec_note,
                 ai_name,
@@ -1275,9 +1275,9 @@ pub fn update_lobby_ui(
                 pers[3].label()
             ),
             GameMode::Skirmish4v4 => format!(
-                "TEAM 1 (WEST • Shared Intel): Blue ({}) + Emerald [{}•{}] + Violet [{}•{}] + Teal [{}•{}]{}\n\
-                 TEAM 2 (EAST • Shared Intel): Red [{}•{}] + Gold [{}•{}] + Orange [{}•{}] + Pink [{}•{}] ({})\n\
-                 8-Player Massive Team War — Coordinated Multi-Silo AI Nukes & Wreck Cap: 400",
+                "TEAM 1 (WEST | Shared Intel): Blue ({}) + Emerald [{}/{}] + Violet [{}/{}] + Teal [{}/{}]{}\n\
+                 TEAM 2 (EAST | Shared Intel): Red [{}/{}] + Gold [{}/{}] + Orange [{}/{}] + Pink [{}/{}] ({})\n\
+                 8-Player Massive Team War - Coordinated Multi-Silo AI Nukes & Wreck Cap: 400",
                 slot1_str,
                 factions[2].short_tag(),
                 pers[2].label(),
@@ -1297,8 +1297,8 @@ pub fn update_lobby_ui(
                 ai_name
             ),
             GameMode::FreeForAll8P => format!(
-                "8-WAY FREE-FOR-ALL: Blue ({}) vs Red [{}•{}] vs Emerald [{}•{}] vs Gold [{}•{}] + 4 More{}\n\
-                 Every Commander for themselves ({}) — Wreck Cap: 400 (50/player)",
+                "8-WAY FREE-FOR-ALL: Blue ({}) vs Red [{}/{}] vs Emerald [{}/{}] vs Gold [{}/{}] + 4 More{}\n\
+                 Every Commander for themselves ({}) - Wreck Cap: 400 (50/player)",
                 slot1_str,
                 factions[1].short_tag(),
                 pers[1].label(),
@@ -1310,9 +1310,9 @@ pub fn update_lobby_ui(
                 ai_name
             ),
             GameMode::Survival => format!(
-                "SURVIVAL WAVE DEFENSE (12 ESCALATING WAVES — T1 -> T2 -> T3 -> T4 4-FACTION APOCALYPSE)\n\
-                 DEFENDER [NW • BLUE]:  {:<24} (60s Prep Timer + 3 Starting Engineers){}\n\
-                 INVADERS [3 FLANKS] :  [{} / {} / {}] Multi-Faction Assault • Wave Scale: {} ({})",
+                "SURVIVAL WAVE DEFENSE (12 ESCALATING WAVES - T1 -> T2 -> T3 -> T4 4-FACTION APOCALYPSE)\n\
+                 DEFENDER [NW | BLUE]:  {:<24} (60s Prep Timer + 3 Starting Engineers){}\n\
+                 INVADERS [3 FLANKS] :  [{} / {} / {}] Multi-Faction Assault | Wave Scale: {} ({})",
                 slot1_str,
                 spec_note,
                 factions[1].short_tag(),
@@ -1347,7 +1347,7 @@ pub fn update_lobby_ui(
                 "None"
             };
             format!(
-                "\nARCHIVE: {} Saved Games (QuickSave: {})   •   {} Replays (Latest: {})",
+                "\nARCHIVE: {} Saved Games (QuickSave: {})  |  {} Replays (Latest: {})",
                 save_cnt, qs_ready, replay_cnt, rp_ready
             )
         };
@@ -1560,7 +1560,7 @@ fn scan_archive_dir(kind: ArchiveKind) -> Vec<ArchiveEntry> {
                     .map(|i| log.factions[i].short_tag())
                     .collect::<Vec<_>>()
                     .join("/");
-                let spec_s = if log.spectator { " • SPEC" } else { "" };
+                let spec_s = if log.spectator { " | SPEC" } else { "" };
                 let biome_s = if log.biome != BiomeTheme::Temperate {
                     format!(" [{}]", log.biome.short_tag())
                 } else {
@@ -1572,7 +1572,7 @@ fn scan_archive_dir(kind: ArchiveKind) -> Vec<ArchiveEntry> {
                     format!("{}{}", log.map_preset.label(), biome_s)
                 };
                 format!(
-                    "{}  •  {}  •  {:02}:{:02}  •  [{}]{}  •  {} cmds",
+                    "{}  |  {}  |  {:02}:{:02}  |  [{}]{}  |  {} cmds",
                     map_s,
                     log.mode.label(),
                     secs / 60,
@@ -1972,10 +1972,10 @@ pub fn update_archive_browser_ui(
         } else if browser.entries.is_empty() {
             **etxt = match kind {
                 ArchiveKind::Saves => {
-                    "No saved games found in saves/ — press [F9] or open [Esc] Pause Menu during a match to save!".into()
+                    "No saved games found in saves/ - press [F9] or open [Esc] Pause Menu during a match to save!".into()
                 }
                 ArchiveKind::Replays => {
-                    "No saved replays found in replays/ — press [F5] or click Save Replay after a match!".into()
+                    "No saved replays found in replays/ - press [F5] or click Save Replay after a match!".into()
                 }
             };
         } else {

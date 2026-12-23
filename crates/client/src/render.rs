@@ -555,7 +555,7 @@ impl SimRunner {
         runner.needs_map_rebuild = true;
         runner.needs_visual_reset = true;
         runner.replay_saved_msg = Some(format!(
-            "Watching Replay (Duration {:02}:{:02} — [+/-] up to 16x, [Space] Pause)",
+            "Watching Replay (Duration {:02}:{:02} - [+/-] up to 16x, [Space] Pause)",
             tot_secs / 60,
             tot_secs % 60
         ));
@@ -1472,7 +1472,7 @@ pub fn step_simulation(
             if world.tick >= pb.log.final_tick {
                 *paused = true;
                 runner.accumulator = 0.0;
-                runner.replay_saved_msg = Some("Replay complete — press [Esc] or [Enter] to restart.".into());
+                runner.replay_saved_msg = Some("Replay complete - press [Esc] or [Enter] to restart.".into());
                 break;
             }
             let tick_now = world.tick;
@@ -3998,7 +3998,7 @@ pub fn update_hud(
         if surv.wave == 0 {
             let rem = surv.next_wave_tick.saturating_sub(runner.world.tick) / SIM_HZ as u64;
             format!(
-                "\nSURVIVAL PREP — Wave 1/{} in {:02}:{:02} (Build your defenses!)",
+                "\nSURVIVAL PREP - Wave 1/{} in {:02}:{:02} (Build your defenses!)",
                 surv.max_waves,
                 rem / 60,
                 rem % 60
@@ -4016,7 +4016,7 @@ pub fn update_hud(
             )
         } else {
             format!(
-                "\nFINAL WAVE {}/{}: {} | Remaining Hostiles: {} — CLEAR TO WIN!",
+                "\nFINAL WAVE {}/{}: {} | Remaining Hostiles: {} - CLEAR TO WIN!",
                 surv.wave,
                 surv.max_waves,
                 SurvivalState::wave_title(surv.wave),
@@ -4044,10 +4044,10 @@ pub fn update_hud(
     };
 
     **text = format!(
-        "[{:02}:{:02}] {} — {}{}{} | Cap {} | AI {}{}\n\
-         FPS: {:>5.1} | Units: {} | Proj: {} | Sel: {} | LOD: {}\n\
-         Tick: {:>6} | Sim: {:>5.2}ms | Speed: {} | Fog[F2]: {} | Audio[M]: {} | Music[F7]: {} | Sky[F6]: {}\n\
-         Esc=Menu | Bksp=Alert | F9=QuickSave | F5=Replay | F10=Lobby | Tab=Eng | F4=Fac | ,=ACU{}{}{}",
+        "[{:02}:{:02}] {} - {}{}{} | Cap {} | AI {}{}\n\
+         FPS: {:>5.1} | Units: {} | Proj: {} | Sel: {} | LOD: {} | Sky[F6]: {}\n\
+         Tick: {:>6} | Sim: {:>5.2}ms | Speed: {} | Fog[F2]: {} | Sfx[M]: {} | Music[F7]: {}\n\
+         Esc=Menu | Bksp=Alert | F9=Save | F5=Replay | F10=Lobby | F12=Shot | Tab=Eng | ,=ACU{}{}{}",
         mins,
         rem_secs,
         map_label,
@@ -4062,13 +4062,13 @@ pub fn update_hud(
         runner.projectiles.len(),
         sel.selected.len(),
         lod,
+        weather.preset.label(),
         runner.world.tick,
         runner.last_tick_ms,
         status,
         fog_tag,
         audio_tag,
         music_tag,
-        weather.preset.label(),
         survival_note,
         replay_note,
         nuke_note,

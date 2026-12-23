@@ -80,15 +80,15 @@ impl MapPreset {
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            Self::QuadIsland => "10.24 km Island (2–8P) • 64 Mass + 8 Hydro • Land + Air + Coastal Sea",
-            Self::NavalStraits => "10.24 km Twin Continents (2–8P) • 64 Mass + 8 Hydro • Wide Naval Lanes & Bridge",
-            Self::HighlandGap => "10.24 km Canyon Plateau (2–8P) • 64 Mass + 8 Hydro • 3 Choke Corridors",
-            Self::TwinArchipelago => "10.24 km Island Chain (2–8P) • 64 Mass + 8 Hydro • Naval, Transports & Atoll",
-            Self::CraterRing => "10.24 km Volcanic Caldera (2–8P) • 64 Mass + 8 Hydro • 8 Rim Bases & Center Bowl",
-            Self::ProcContinents => "Procedural 10.24 km Symmetric Continents • Seeded Coastlines, Mountains & Naval Bays",
-            Self::ProcArchipelago => "Procedural 10.24 km Symmetric Islands • Seeded Atolls, Causeways & Open Ocean",
-            Self::ProcCanyons => "Procedural 10.24 km Symmetric Canyons • Seeded Dry Highland Ridges & Choke Passes",
-            Self::ProcCrater => "Procedural 10.24 km Symmetric Caldera • Seeded Volcanic Rim, Breaches & Sunken Basin",
+            Self::QuadIsland => "10.24 km Island (2-8P) | 64 Mass + 8 Hydro | Land + Air + Coastal Sea",
+            Self::NavalStraits => "10.24 km Twin Continents (2-8P) | 64 Mass + 8 Hydro | Wide Naval Lanes & Bridge",
+            Self::HighlandGap => "10.24 km Canyon Plateau (2-8P) | 64 Mass + 8 Hydro | 3 Choke Corridors",
+            Self::TwinArchipelago => "10.24 km Island Chain (2-8P) | 64 Mass + 8 Hydro | Naval, Transports & Atoll",
+            Self::CraterRing => "10.24 km Volcanic Caldera (2-8P) | 64 Mass + 8 Hydro | 8 Rim Bases & Center Bowl",
+            Self::ProcContinents => "Procedural 10.24 km Symmetric Continents | Seeded Coastlines, Mountains & Naval Bays",
+            Self::ProcArchipelago => "Procedural 10.24 km Symmetric Islands | Seeded Atolls, Causeways & Open Ocean",
+            Self::ProcCanyons => "Procedural 10.24 km Symmetric Canyons | Seeded Dry Highland Ridges & Choke Passes",
+            Self::ProcCrater => "Procedural 10.24 km Symmetric Caldera | Seeded Volcanic Rim, Breaches & Sunken Basin",
         }
     }
 

@@ -17,8 +17,10 @@ mod vfx;
 mod weather;
 
 use audio::AudioEngine;
+use bevy::app::AppExit;
 use bevy::input::InputSystem;
 use bevy::prelude::*;
+use bevy::render::view::screenshot::{save_to_disk, Screenshot, ScreenshotCaptured};
 use bevy::ui::UiSystem;
 use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode};
 use camera::{spawn_camera, update_strategic_camera};
@@ -113,6 +115,29 @@ fn main() {
         build_power_2x: args.iter().any(|a| a == "--bp2x" || a == "--fast-build"),
     };
     let windowed = args.iter().any(|a| a == "--windowed");
+    let screenshot_path = args
+        .windows(2)
+        .find(|w| w[0] == "--screenshot")
+        .map(|w| w[1].clone());
+    let screenshot_ticks = args
+        .windows(2)
+        .find(|w| w[0] == "--screenshot-ticks")
+        .and_then(|w| w[1].parse::<u64>().ok())
+        .unwrap_or(0);
+    let screenshot_frames = args
+        .windows(2)
+        .find(|w| w[0] == "--screenshot-frames")
+        .and_then(|w| w[1].parse::<u32>().ok())
+        .unwrap_or(24);
+    let cam_dist_override = args
+        .windows(2)
+        .find(|w| w[0] == "--cam-dist")
+        .and_then(|w| w[1].parse::<f32>().ok());
+    let cam_yaw_override = args
+        .windows(2)
+        .find(|w| w[0] == "--cam-yaw")
+        .and_then(|w| w[1].parse::<f32>().ok())
+        .map(f32::to_radians);
     let uncapped = args.iter().any(|a| a == "--uncapped");
     let graphics_quality = if args.iter().any(|a| a == "--perf" || a == "--performance") {
         GraphicsQuality::Performance
@@ -124,10 +149,15 @@ fn main() {
         .find(|w| w[0] == "--fps")
         .and_then(|w| FpsCap::from_str_opt(&w[1]))
         .unwrap_or(FpsCap::Fps60);
-    let window_mode = if windowed {
+    let window_mode = if windowed || screenshot_path.is_some() {
         WindowMode::Windowed
     } else {
         WindowMode::BorderlessFullscreen(MonitorSelection::Current)
+    };
+    let window_res = if screenshot_path.is_some() {
+        (1440.0_f32, 810.0_f32)
+    } else {
+        (1280.0_f32, 800.0_f32)
     };
     let present_mode = if uncapped {
         PresentMode::AutoNoVsync
@@ -136,7 +166,7 @@ fn main() {
         PresentMode::Fifo
     };
 
-    let (runner, lobby_state) = match args.get(1).map(String::as_str) {
+    let (mut runner, lobby_state) = match args.get(1).map(String::as_str) {
         Some("--battle") | Some("--stress") => {
             let total = args
                 .get(2)
@@ -485,6 +515,30 @@ fn main() {
         "assets".into()
     };
 
+    if screenshot_ticks > 0 {
+        for _ in 0..screenshot_ticks {
+            let mut cmds = Vec::new();
+            for ai in &mut runner.ais {
+                cmds.extend(ai.think(&runner.world));
+            }
+            for cmd in cmds {
+                runner.world.enqueue_command(cmd);
+            }
+            runner.world.step();
+        }
+        let viewer = runner.viewer_team();
+        runner.world.fill_render_snapshot_for_team(viewer, &mut runner.snapshot);
+        runner.world.fill_projectile_snapshot(&mut runner.projectiles);
+    }
+
+    let screenshot_state = ScreenshotCaptureState {
+        auto_path: screenshot_path,
+        wait_frames: screenshot_frames,
+        cam_dist: cam_dist_override,
+        cam_yaw: cam_yaw_override,
+        ..default()
+    };
+
     App::new()
         .add_plugins((
             DefaultPlugins
@@ -495,7 +549,7 @@ fn main() {
                 .set(WindowPlugin {
                     primary_window: Some(Window {
                         title: "Radim Commander (radimcom) — 10 km Combined Arms (UEF • Cybran • Aeon • Seraphim)".into(),
-                        resolution: (1280.0_f32, 800.0_f32).into(),
+                        resolution: window_res.into(),
                         mode: window_mode,
                         present_mode,
                         ..default()
@@ -507,6 +561,7 @@ fn main() {
         .insert_resource(ClearColor(Color::srgb(0.08, 0.13, 0.19)))
         .insert_resource(runner)
         .insert_resource(lobby_state)
+        .insert_resource(screenshot_state)
         .insert_resource(AudioEngine::start())
         .insert_resource(FramePacer::new(fps_cap, uncapped))
         .init_resource::<SelectionState>()
@@ -572,6 +627,7 @@ fn main() {
                     update_score_screen_ui,
                     update_economy_and_context_hud,
                     update_inspector_and_acu_upgrade_hud,
+                    handle_screenshots,
                 )
                     .chain(),
             )
@@ -599,6 +655,71 @@ fn clear_stale_cursor_on_touch(
             if window.cursor_position().is_some() {
                 window.set_cursor_position(None);
             }
+        }
+    }
+}
+
+#[derive(Resource, Default)]
+struct ScreenshotCaptureState {
+    auto_path: Option<String>,
+    wait_frames: u32,
+    frames_seen: u32,
+    triggered: bool,
+    cam_applied: bool,
+    cam_dist: Option<f32>,
+    cam_yaw: Option<f32>,
+}
+
+/// `[F12]` in-game screenshot hotkey + optional `--screenshot <path>` automated capture.
+fn handle_screenshots(
+    mut commands: Commands,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut state: ResMut<ScreenshotCaptureState>,
+    mut cam_q: Query<&mut camera::StrategicCamera>,
+) {
+    if keys.just_pressed(KeyCode::F12) {
+        let _ = std::fs::create_dir_all("screenshots");
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let path = format!("screenshots/radimcom_{}.png", ts);
+        commands
+            .spawn(Screenshot::primary_window())
+            .observe(save_to_disk(path));
+    }
+
+    if let Some(path) = state.auto_path.clone() {
+        if !state.cam_applied {
+            state.cam_applied = true;
+            if let Ok(mut cam) = cam_q.get_single_mut() {
+                if let Some(d) = state.cam_dist {
+                    cam.distance = d;
+                    cam.target_distance = d;
+                    if d > 5000.0 {
+                        let c = sim_core::DEFAULT_MAP_SIZE_M as f32 * 0.5;
+                        cam.focus = Vec2::new(c, c);
+                    }
+                }
+                if let Some(y) = state.cam_yaw {
+                    cam.yaw = y;
+                }
+            }
+        }
+        state.frames_seen += 1;
+        if !state.triggered && state.frames_seen >= state.wait_frames {
+            state.triggered = true;
+            if let Some(parent) = std::path::Path::new(&path).parent() {
+                if !parent.as_os_str().is_empty() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+            }
+            commands
+                .spawn(Screenshot::primary_window())
+                .observe(save_to_disk(path))
+                .observe(|_: Trigger<ScreenshotCaptured>, mut exit: EventWriter<AppExit>| {
+                    exit.send(AppExit::Success);
+                });
         }
     }
 }

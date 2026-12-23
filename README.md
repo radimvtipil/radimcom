@@ -6,6 +6,18 @@
 
 A modern, multi-threaded, deterministic large-scale RTS built in **Rust + Bevy 0.15**, inspired by *Supreme Commander: Forged Alliance*.
 
+![Radim Commander Combined-Arms 3D Battle](docs/screenshots/battle_temperate.jpg)
+
+## Screenshots
+
+| **Skirmish Lobby (Live 3D Backdrop)** | **4-AI Hard FFA Strategic Zoom & POV Bar** |
+| :---: | :---: |
+| ![Skirmish Lobby](docs/screenshots/lobby.jpg) | ![Strategic Zoom & Spectator POV Bar](docs/screenshots/spectator_strategic.jpg) |
+
+| **Volcanic Lava Biome Combined-Arms Clash** | **Close-Up 3D Combined-Arms Battle (UEF vs Cybran)** |
+| :---: | :---: |
+| ![Volcanic Lava Battle](docs/screenshots/battle_volcanic.jpg) | ![Temperate 3D Battle](docs/screenshots/battle_temperate.jpg) |
+
 ## Highlights
 - **4 Complete Factions (T1–T4 Experimentals):** **UEF**, **Cybran Nation**, **Aeon Illuminate**, and **Seraphim** — each with custom T1–T3 & T4 3D silhouettes, unique faction traits (Radar Stealth, Shields, Auto-Regen, 16 Experimentals), and per-faction procedural weapon & UI audio signatures.
 - **10.24 km Battlefields up to 8 Players:** Handcrafted presets + **Procedural Symmetrical Map Generator** (`Continents`, `Islands`, `Canyons`, `Crater`) with custom seeds and **4 Live-Swappable Biomes** (`Temperate`, `Volcanic Lava`, `Arctic Tundra`, `Desert Mesa`).
@@ -48,7 +60,7 @@ cargo test --workspace                        # Run all 48 deterministic & audio
 | **`Z` / `P` / `T` / `U` / `Y`** | Cycle Build Tier Tabs / Pause Factory (or Patrol) / Repeat / Upgrade / Auto-Ferry |
 | **`Backspace`** | Jump camera to latest Tactical Alert ping (Nuke, Base/ACU Attack, T4, Wave) |
 | **`F2` / `F3` / `F6` / `F7` / `M`** | Fog of War / Radar Rings / Weather / Adaptive Music Toggle / Mute Audio |
-| **`F5` / `F9` / `F10` / `F11`** | Save Replay / QuickSave / Lobby / Fullscreen |
+| **`F5` / `F9` / `F10` / `F11` / `F12`** | Save Replay / QuickSave / Lobby / Fullscreen / Save Screenshot |
 | **`Space` / `+` / `-`** | Pause / Simspeed (up to 8x live, 16x in Replay Viewer) |
 
 ## License

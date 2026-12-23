@@ -2984,7 +2984,7 @@ pub fn update_economy_and_context_hud(
         if let Ok(mut ctx_text) = ctx_text_q.get_single_mut() {
             let fac_name = runner.world.team_faction(0).name().to_ascii_uppercase();
             **ctx_text = format!(
-                "{} T1–T4 COMMAND  |  [Tab] Idle Eng  |  [F4] Idle Fac  |  [U] Upgrade  |  [N] Nuke  |  [,] ACU",
+                "{} T1-T4 COMMAND  |  [Tab] Idle Eng  |  [F4] Idle Fac  |  [U] Upgrade  |  [N] Nuke  |  [,] ACU",
                 fac_name
             );
         }
@@ -3297,7 +3297,7 @@ pub fn update_inspector_and_acu_upgrade_hud(
         set_card(
             true,
             Some(format!(
-                "ACU ENHANCEMENT — {}\nCost: {} M  |  {} E  |  {} BT\n{}",
+                "ACU ENHANCEMENT - {}\nCost: {} M  |  {} E  |  {} BT\n{}",
                 up.name(),
                 up.mass_cost(),
                 up.energy_cost(),
@@ -3313,7 +3313,7 @@ pub fn update_inspector_and_acu_upgrade_hud(
         set_card(
             true,
             Some(format!(
-                "SACU PRESET — {}\nCost: {} M  |  {} E  |  ETA: {}\n{}",
+                "SACU PRESET - {}\nCost: {} M  |  {} E  |  ETA: {}\n{}",
                 preset.name(),
                 preset.mass_cost(),
                 preset.energy_cost(),
@@ -3354,7 +3354,7 @@ pub fn update_inspector_and_acu_upgrade_hud(
                     set_card(
                         true,
                         Some(format!(
-                            "BASE TEMPLATE — {}\nTotal Cost: {} M  |  {} Structures{}\n{}",
+                            "BASE TEMPLATE - {}\nTotal Cost: {} M  |  {} Structures{}\n{}",
                             t.name(),
                             t.total_mass_cost(pf),
                             t.layout().len(),
