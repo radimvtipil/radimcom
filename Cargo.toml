@@ -1,0 +1,22 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sim_core",
+    "crates/client",
+]
+default-members = ["crates/client"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+
+# Optimize dependencies in dev mode so Bevy and sim_core run smoothly even in debug builds.
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

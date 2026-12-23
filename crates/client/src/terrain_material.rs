@@ -1,0 +1,566 @@
+use bevy::asset::load_internal_asset;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::pbr::{ExtendedMaterial, MaterialExtension};
+use bevy::prelude::*;
+use bevy::render::render_asset::RenderAssetUsages;
+use bevy::render::render_resource::{
+    AsBindGroup, Extent3d, ShaderRef, TextureDimension, TextureFormat, TextureViewDescriptor,
+    TextureViewDimension,
+};
+use sim_core::{TerrainMap, DEFAULT_MAP_SIZE_M};
+use std::path::Path;
+
+pub const TERRAIN_SPLAT_SHADER_HANDLE: Handle<Shader> =
+    Handle::weak_from_u128(0x9f4a_8c32_7b1e_4d9a_a2f5_3c8e_91b6_d402);
+
+pub const WATER_SHADER_HANDLE: Handle<Shader> =
+    Handle::weak_from_u128(0x7c1d_4e98_2a6b_48f3_b109_5e2a_84d7_c913);
+
+pub const UNIT_ARMOR_SHADER_HANDLE: Handle<Shader> =
+    Handle::weak_from_u128(0x4b8f_19e2_c63a_4f01_9d42_7e1c_a508_33f7);
+
+pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainSplatExtension>;
+pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WaterExtension>;
+pub type UnitArmorMaterial = ExtendedMaterial<StandardMaterial, UnitArmorExtension>;
+
+/// Registers the embedded WGSL terrain height-splat, animated water, and HDR unit armor shaders.
+pub struct TerrainSplatPlugin;
+
+impl Plugin for TerrainSplatPlugin {
+    fn build(&self, app: &mut App) {
+        load_internal_asset!(
+            app,
+            TERRAIN_SPLAT_SHADER_HANDLE,
+            "shaders/terrain_splat.wgsl",
+            Shader::from_wgsl
+        );
+        load_internal_asset!(
+            app,
+            WATER_SHADER_HANDLE,
+            "shaders/water.wgsl",
+            Shader::from_wgsl
+        );
+        load_internal_asset!(
+            app,
+            UNIT_ARMOR_SHADER_HANDLE,
+            "shaders/unit_armor.wgsl",
+            Shader::from_wgsl
+        );
+        app.add_plugins((
+            MaterialPlugin::<TerrainMaterial>::default(),
+            MaterialPlugin::<WaterMaterial>::default(),
+            MaterialPlugin::<UnitArmorMaterial>::default(),
+        ));
+    }
+}
+
+#[allow(dead_code)]
+mod biome_uniforms {
+    use bevy::prelude::*;
+    use bevy::render::render_resource::ShaderType;
+    use sim_core::BiomeTheme;
+
+    /// Per-biome uniform parameters driving `shaders/water.wgsl` (Ocean, Volcanic Magma, Arctic Sea, Desert Oasis).
+    #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
+    pub struct WaterBiomeParams {
+        /// xyz = deep water/crust color, w = mode (0=Ocean, 1=Volcanic Lava, 2=Arctic Ice Sea, 3=Desert Oasis)
+        pub deep_and_mode: Vec4,
+        /// xyz = shallow water / molten lava core color, w = base roughness
+        pub shallow_and_rough: Vec4,
+        /// xyz = shoreline foam / bright magma vein color, w = emissive strength
+        pub foam_and_glow: Vec4,
+        /// xyz = sky Fresnel reflection tint, w = wave animation speed multiplier
+        pub sky_and_speed: Vec4,
+    }
+
+    impl WaterBiomeParams {
+        pub fn from_biome(biome: BiomeTheme) -> Self {
+            match biome {
+                BiomeTheme::Temperate => Self {
+                    deep_and_mode: Vec4::new(0.02, 0.08, 0.15, 0.0),
+                    shallow_and_rough: Vec4::new(0.07, 0.28, 0.34, 0.06),
+                    foam_and_glow: Vec4::new(0.80, 0.89, 0.93, 0.0),
+                    sky_and_speed: Vec4::new(0.34, 0.48, 0.64, 1.0),
+                },
+                BiomeTheme::Volcanic => Self {
+                    deep_and_mode: Vec4::new(0.07, 0.03, 0.03, 1.0),
+                    shallow_and_rough: Vec4::new(1.00, 0.26, 0.03, 0.44),
+                    foam_and_glow: Vec4::new(1.00, 0.72, 0.18, 2.35),
+                    sky_and_speed: Vec4::new(0.36, 0.12, 0.06, 0.34),
+                },
+                BiomeTheme::Tundra => Self {
+                    deep_and_mode: Vec4::new(0.02, 0.07, 0.16, 2.0),
+                    shallow_and_rough: Vec4::new(0.24, 0.44, 0.58, 0.12),
+                    foam_and_glow: Vec4::new(0.90, 0.96, 1.00, 0.0),
+                    sky_and_speed: Vec4::new(0.62, 0.78, 0.94, 0.58),
+                },
+                BiomeTheme::Desert => Self {
+                    deep_and_mode: Vec4::new(0.02, 0.14, 0.22, 3.0),
+                    shallow_and_rough: Vec4::new(0.10, 0.44, 0.46, 0.05),
+                    foam_and_glow: Vec4::new(0.92, 0.90, 0.80, 0.0),
+                    sky_and_speed: Vec4::new(0.56, 0.62, 0.68, 0.88),
+                },
+            }
+        }
+    }
+
+    impl Default for WaterBiomeParams {
+        fn default() -> Self {
+            Self::from_biome(BiomeTheme::Temperate)
+        }
+    }
+
+    /// Per-biome uniform tinting & surface response for `shaders/terrain_splat.wgsl`.
+    #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
+    pub struct TerrainBiomeParams {
+        /// xyz = primary ground tint (grass/obsidian/snow/sand), w = biome recolor blend (0=photo temperate, ~0.92=recolored)
+        pub grass_tint: Vec4,
+        /// xyz = road/dirt/foothill tint, w = base roughness offset
+        pub dirt_tint: Vec4,
+        /// xyz = steep cliff rock tint, w = shoreline wet-glossiness multiplier
+        pub rock_tint: Vec4,
+        /// xyz = high-altitude peak dusting color, w = volcanic shoreline magma emissive intensity
+        pub peak_and_glow: Vec4,
+    }
+
+    impl TerrainBiomeParams {
+        pub fn from_biome(biome: BiomeTheme) -> Self {
+            match biome {
+                BiomeTheme::Temperate => Self {
+                    grass_tint: Vec4::new(1.0, 1.0, 1.0, 0.0),
+                    dirt_tint: Vec4::new(1.0, 1.0, 1.0, 0.0),
+                    rock_tint: Vec4::new(1.0, 1.0, 1.0, 1.0),
+                    peak_and_glow: Vec4::new(0.48, 0.52, 0.58, 0.0),
+                },
+                BiomeTheme::Volcanic => Self {
+                    grass_tint: Vec4::new(0.28, 0.23, 0.24, 0.94),
+                    dirt_tint: Vec4::new(0.40, 0.28, 0.22, -0.05),
+                    rock_tint: Vec4::new(0.22, 0.19, 0.22, 0.45),
+                    peak_and_glow: Vec4::new(0.46, 0.34, 0.28, 1.0),
+                },
+                BiomeTheme::Tundra => Self {
+                    grass_tint: Vec4::new(0.76, 0.82, 0.90, 0.95),
+                    dirt_tint: Vec4::new(0.52, 0.62, 0.74, -0.14),
+                    rock_tint: Vec4::new(0.34, 0.44, 0.58, 1.15),
+                    peak_and_glow: Vec4::new(0.88, 0.94, 0.99, 0.0),
+                },
+                BiomeTheme::Desert => Self {
+                    grass_tint: Vec4::new(0.68, 0.52, 0.31, 0.92),
+                    dirt_tint: Vec4::new(0.58, 0.36, 0.20, 0.06),
+                    rock_tint: Vec4::new(0.52, 0.26, 0.16, 0.72),
+                    peak_and_glow: Vec4::new(0.76, 0.60, 0.42, 0.0),
+                },
+            }
+        }
+    }
+
+    impl Default for TerrainBiomeParams {
+        fn default() -> Self {
+            Self::from_biome(BiomeTheme::Temperate)
+        }
+    }
+}
+
+pub use biome_uniforms::{TerrainBiomeParams, WaterBiomeParams};
+
+/// Animated reflective water/lava surface extension driven by `globals.time` in `shaders/water.wgsl`.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct WaterExtension {
+    #[uniform(100)]
+    pub params: WaterBiomeParams,
+}
+
+impl MaterialExtension for WaterExtension {
+    fn fragment_shader() -> ShaderRef {
+        WATER_SHADER_HANDLE.into()
+    }
+}
+
+/// UEF PBR armor shader adding per-vertex HDR glowing visors/reactors/lights + metallic Fresnel rim.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct UnitArmorExtension {}
+
+impl MaterialExtension for UnitArmorExtension {
+    fn fragment_shader() -> ShaderRef {
+        UNIT_ARMOR_SHADER_HANDLE.into()
+    }
+}
+
+/// Custom Bevy `MaterialExtension` blending 4 seamlessly-tiled high-res PBR terrain detail maps
+/// over our live 512×512 Macro Albedo + Fog-of-War + Battle Crater texture.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
+pub struct TerrainSplatExtension {
+    #[texture(100)]
+    #[sampler(101)]
+    pub splat_map: Handle<Image>,
+    #[texture(102)]
+    #[sampler(103)]
+    pub grass_detail: Handle<Image>,
+    #[texture(104)]
+    pub dirt_detail: Handle<Image>,
+    #[texture(105)]
+    pub rock_detail: Handle<Image>,
+    #[texture(106)]
+    pub concrete_detail: Handle<Image>,
+    #[uniform(107)]
+    pub biome: TerrainBiomeParams,
+}
+
+impl MaterialExtension for TerrainSplatExtension {
+    fn fragment_shader() -> ShaderRef {
+        TERRAIN_SPLAT_SHADER_HANDLE.into()
+    }
+}
+
+/// Build the 512×512 normalized RGBA biome splatmap (`R=Grass`, `G=Dirt/Road`, `B=Cliff`, `A=Concrete`).
+pub fn build_terrain_splat_map(terrain: &TerrainMap) -> Image {
+    let size = 512usize;
+    let map_f = DEFAULT_MAP_SIZE_M as f32;
+    let half = map_f * 0.5;
+    let mut rgba = vec![0u8; size * size * 4];
+
+    for tz in 0..size {
+        for tx in 0..size {
+            let wx = (tx as f32 + 0.5) / size as f32 * map_f;
+            let wz = (tz as f32 + 0.5) / size as f32 * map_f;
+
+            let hl = terrain.sample_height_f32((wx - 12.0).max(0.0), wz);
+            let hr = terrain.sample_height_f32((wx + 12.0).min(map_f - 1.0), wz);
+            let hd = terrain.sample_height_f32(wx, (wz - 12.0).max(0.0));
+            let hu = terrain.sample_height_f32(wx, (wz + 12.0).min(map_f - 1.0));
+            let normal = Vec3::new(hl - hr, 24.0, hd - hu).normalize();
+            let steep = 1.0 - normal.y;
+            let elev = terrain.sample_height_f32(wx, wz);
+
+            let rock_w = ((steep - 0.07) / 0.11).clamp(0.0, 1.0).max(((elev - 82.0) / 35.0).clamp(0.0, 0.85));
+            let scree_w = ((steep - 0.03) / 0.07).clamp(0.0, 1.0) * (1.0 - rock_w);
+
+            // Worn diagonal dirt battle highways linking all 4 corner bases + pebble beaches around lakes!
+            let d_diag1 = ((wx - half) - (wz - half)).abs() * 0.7071;
+            let d_diag2 = ((wx - half) + (wz - half)).abs() * 0.7071;
+            let d_road = d_diag1.min(d_diag2);
+            let road_w = (1.0 - d_road / 95.0).clamp(0.0, 1.0).powi(2) * (1.0 - rock_w) * 0.85;
+            let beach_w = ((25.2 - elev) / 5.6).clamp(0.0, 1.0) * (1.0 - rock_w);
+
+            // Subtle worn dirt clearing right at each starting base blending naturally into grass & roads!
+            let mut d_spawn = f32::MAX;
+            for sp in &terrain.spawns {
+                let d = Vec2::new(wx - sp.x.to_f32(), wz - sp.z.to_f32()).length();
+                if d < d_spawn {
+                    d_spawn = d;
+                }
+            }
+            let spawn_clearing_w =
+                (1.0 - d_spawn / 110.0).clamp(0.0, 1.0).powi(2) * (1.0 - rock_w) * 0.55;
+            let concrete_w = 0.0f32;
+
+            let dirt_w = (scree_w + road_w + beach_w + spawn_clearing_w).clamp(0.0, 1.0);
+            let grass_w = (1.0 - rock_w - dirt_w).max(0.0);
+
+            let sum = (grass_w + dirt_w + rock_w + concrete_w).max(0.001);
+            let off = (tz * size + tx) * 4;
+            rgba[off] = ((grass_w / sum) * 255.0) as u8;
+            rgba[off + 1] = ((dirt_w / sum) * 255.0) as u8;
+            rgba[off + 2] = ((rock_w / sum) * 255.0) as u8;
+            rgba[off + 3] = ((concrete_w / sum) * 255.0) as u8;
+        }
+    }
+
+    let mut img = Image::new(
+        Extent3d {
+            width: size as u32,
+            height: size as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::linear();
+    img
+}
+
+/// Load photorealistic seamless 512×512 PBR terrain textures from `assets/textures/terrain_*.{png,jpg}`
+/// (deriving micro-height into `.a` for height-based splat blending & crevice bump), falling back
+/// cleanly to our toroidally-wrapped procedural detail tiles if disk files are absent.
+pub fn build_seamless_detail_textures() -> (Image, Image, Image, Image) {
+    let (proc_grass, proc_dirt, proc_rock, proc_concrete) = build_procedural_detail_textures();
+    let grass = load_detail_tile_from_disk("terrain_grass").unwrap_or(proc_grass);
+    let dirt = load_detail_tile_from_disk("terrain_dirt").unwrap_or(proc_dirt);
+    let rock = load_detail_tile_from_disk("terrain_rock").unwrap_or(proc_rock);
+    let concrete = load_detail_tile_from_disk("terrain_concrete").unwrap_or(proc_concrete);
+    (grass, dirt, rock, concrete)
+}
+
+fn make_repeating_detail_image(size: u32, data: Vec<u8>) -> Image {
+    let mut img = Image::new(
+        Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    img
+}
+
+/// Load a terrain detail texture from `assets/textures/<stem>.{png,jpg}`, resize to 512×512,
+/// gently smooth tile edges so there are zero tiling seams, and pack normalized micro-height into `.a`.
+fn load_detail_tile_from_disk(stem: &str) -> Option<Image> {
+    let candidates = [
+        format!("assets/textures/{}.png", stem),
+        format!("assets/textures/{}.jpg", stem),
+        format!("assets/textures/{}.jpeg", stem),
+    ];
+    let path = candidates.iter().find(|p| Path::new(p).exists())?;
+    let dyn_img = image::open(path).ok()?;
+    let size = 512u32;
+    let resized = dyn_img
+        .resize_exact(size, size, image::imageops::FilterType::Triangle)
+        .to_rgba8();
+    let s = size as usize;
+    let src = resized.as_raw();
+    let mut rgba = src.to_vec();
+
+    // Subtle 18-pixel toroidal border cross-fade guarantees 100% invisible tile boundaries!
+    let margin = 18usize;
+    for y in 0..s {
+        for x in 0..margin {
+            let t = x as f32 / margin as f32;
+            let w = 0.5 * (1.0 - t) * (1.0 - t);
+            let opp_x = s - 1 - x;
+            let i0 = (y * s + x) * 4;
+            let i1 = (y * s + opp_x) * 4;
+            for c in 0..3 {
+                let a = src[i0 + c] as f32;
+                let b = src[i1 + c] as f32;
+                rgba[i0 + c] = (a * (1.0 - w) + b * w) as u8;
+                rgba[i1 + c] = (b * (1.0 - w) + a * w) as u8;
+            }
+        }
+    }
+    let horiz = rgba.clone();
+    for y in 0..margin {
+        let t = y as f32 / margin as f32;
+        let w = 0.5 * (1.0 - t) * (1.0 - t);
+        let opp_y = s - 1 - y;
+        for x in 0..s {
+            let i0 = (y * s + x) * 4;
+            let i1 = (opp_y * s + x) * 4;
+            for c in 0..3 {
+                let a = horiz[i0 + c] as f32;
+                let b = horiz[i1 + c] as f32;
+                rgba[i0 + c] = (a * (1.0 - w) + b * w) as u8;
+                rgba[i1 + c] = (b * (1.0 - w) + a * w) as u8;
+            }
+        }
+    }
+
+    // Derive crisp normalized surface micro-height into the alpha channel for Height-Based PBR Splat Blending!
+    let mut sum = 0.0f64;
+    let mut lumas = vec![0.0f32; s * s];
+    for i in 0..(s * s) {
+        let off = i * 4;
+        let l = (0.299 * rgba[off] as f32 + 0.587 * rgba[off + 1] as f32 + 0.114 * rgba[off + 2] as f32) / 255.0;
+        lumas[i] = l;
+        sum += l as f64;
+    }
+    let mean = (sum / (s * s) as f64) as f32;
+    let mut var = 0.0f64;
+    for &l in &lumas {
+        let d = (l - mean) as f64;
+        var += d * d;
+    }
+    let std = (var / (s * s) as f64).sqrt().max(0.04) as f32;
+    for i in 0..(s * s) {
+        let norm_h = ((lumas[i] - mean) / (std * 2.2) * 0.42 + 0.52).clamp(0.08, 0.96);
+        rgba[i * 4 + 3] = (norm_h * 255.0) as u8;
+    }
+
+    println!("[Terrain] Loaded photorealistic detail texture: {}", path);
+    Some(make_repeating_detail_image(size, rgba))
+}
+
+/// Fallback procedural generator: 4 genuinely seamless 256×256 PBR terrain detail textures
+/// with micro-height packed into `.a`.
+fn build_procedural_detail_textures() -> (Image, Image, Image, Image) {
+    let size = 256usize;
+    let mut grass = vec![0u8; size * size * 4];
+    let mut dirt = vec![0u8; size * size * 4];
+    let mut rock = vec![0u8; size * size * 4];
+    let mut concrete = vec![0u8; size * size * 4];
+
+    for y in 0..size {
+        for x in 0..size {
+            let off = (y * size + x) * 4;
+
+            // Periodic multi-octave noise (guaranteed 100% seamless across tile edges!).
+            let f1 = periodic_fbm(x, y, size, 16, 11);
+            let f2 = periodic_fbm(x, y, size, 32, 37);
+            let f3 = periodic_fbm(x, y, size, 64, 73);
+            let micro = periodic_hash(x, y, size, 101);
+
+            // 1. Grass: dappled meadow blades, subtle clover tufts & mossy grain.
+            let blade = (f3 * 0.45 + f2 * 0.35 + micro * 0.20).clamp(0.0, 1.0);
+            let g_r = 0.26 + blade * 0.16;
+            let g_g = 0.36 + blade * 0.20 + f1 * 0.06;
+            let g_b = 0.20 + blade * 0.12;
+            grass[off] = (g_r.clamp(0.0, 1.0) * 255.0) as u8;
+            grass[off + 1] = (g_g.clamp(0.0, 1.0) * 255.0) as u8;
+            grass[off + 2] = (g_b.clamp(0.0, 1.0) * 255.0) as u8;
+            grass[off + 3] = ((0.20 + blade * 0.65).clamp(0.0, 1.0) * 255.0) as u8;
+
+            // 2. Dirt / Gravel road: crisp pebbles & granular dusty earth.
+            let pebble = if micro > 0.86 { 0.16 } else if micro < 0.12 { -0.14 } else { 0.0 };
+            let d_v = (0.38 + f2 * 0.18 + f3 * 0.14 + pebble).clamp(0.14, 0.90);
+            dirt[off] = ((d_v * 1.10).min(1.0) * 255.0) as u8;
+            dirt[off + 1] = ((d_v * 0.98).min(1.0) * 255.0) as u8;
+            dirt[off + 2] = ((d_v * 0.80).min(1.0) * 255.0) as u8;
+            dirt[off + 3] = ((0.22 + f2 * 0.40 + pebble * 1.6).clamp(0.05, 0.96) * 255.0) as u8;
+
+            // 3. Stratified Volcanic Cliff Rock: sharp horizontal strata + fractured crack lines.
+            let warp = (f1 - 0.5) * 26.0;
+            let strata_band = ((y as f32 + warp) * std::f32::consts::TAU / 32.0).sin() * 0.5 + 0.5;
+            let crack = if (f3 - 0.5).abs() < 0.035 { -0.22 } else { 0.0 };
+            let r_v = (0.30 + strata_band * 0.22 + f2 * 0.16 + micro * 0.06 + crack).clamp(0.10, 0.90);
+            rock[off] = ((r_v * 0.98) * 255.0) as u8;
+            rock[off + 1] = ((r_v * 0.97) * 255.0) as u8;
+            rock[off + 2] = ((r_v * 1.04).min(1.0) * 255.0) as u8;
+            rock[off + 3] = ((0.18 + strata_band * 0.55 + crack * 1.2).clamp(0.05, 0.96) * 255.0) as u8;
+
+            // 4. Industrial UEF Concrete Base Pad: expansion tile seams, corner bolts & subtle wear.
+            let mx = x % 64;
+            let my = y % 64;
+            let seam = mx <= 1 || mx >= 63 || my <= 1 || my >= 63;
+            let bevel = !seam && (mx == 2 || my == 2);
+            let bolt = (mx.min(64 - mx) == 6) && (my.min(64 - my) == 6);
+            let (c_v, c_h) = if seam {
+                (0.22, 0.12)
+            } else if bolt {
+                (0.32, 0.35)
+            } else if bevel {
+                (0.56, 0.85)
+            } else {
+                (0.42 + f2 * 0.10 + micro * 0.05, 0.68 + f2 * 0.12)
+            };
+            concrete[off] = ((c_v * 0.96) * 255.0) as u8;
+            concrete[off + 1] = ((c_v * 1.00) * 255.0) as u8;
+            concrete[off + 2] = ((c_v * 1.05).min(1.0) * 255.0) as u8;
+            concrete[off + 3] = (c_h.clamp(0.05, 0.96) * 255.0) as u8;
+        }
+    }
+
+    (
+        make_repeating_detail_image(size as u32, grass),
+        make_repeating_detail_image(size as u32, dirt),
+        make_repeating_detail_image(size as u32, rock),
+        make_repeating_detail_image(size as u32, concrete),
+    )
+}
+
+/// Generate procedural 6-face HDR-tinted Sky/Ground Reflection Cubemaps (`diffuse`, `specular`)
+/// for Bevy's `EnvironmentMapLight` IBL so metallic UEF steel & barrels catch real sky reflections!
+pub fn build_sky_ibl_cubemaps() -> (Image, Image) {
+    let make_cube = |size: usize, sun_sharpness: f32, sun_boost: f32| -> Image {
+        let mut data = vec![0u8; size * size * 6 * 4];
+        let sun_dir = Vec3::new(-0.58, 0.58, 0.56).normalize();
+
+        for face in 0..6usize {
+            for py in 0..size {
+                for px in 0..size {
+                    let u = ((px as f32 + 0.5) / size as f32) * 2.0 - 1.0;
+                    let v = ((py as f32 + 0.5) / size as f32) * 2.0 - 1.0;
+                    let dir = match face {
+                        0 => Vec3::new(1.0, -v, -u),  // +X
+                        1 => Vec3::new(-1.0, -v, u),  // -X
+                        2 => Vec3::new(u, 1.0, v),    // +Y (sky zenith)
+                        3 => Vec3::new(u, -1.0, -v),  // -Y (ground bounce)
+                        4 => Vec3::new(u, -v, 1.0),   // +Z
+                        _ => Vec3::new(-u, -v, -1.0), // -Z
+                    }
+                    .normalize();
+
+                    let col = if dir.y >= 0.0 {
+                        let t = dir.y.powf(0.65);
+                        let horizon = Vec3::new(0.62, 0.72, 0.84);
+                        let zenith = Vec3::new(0.18, 0.34, 0.58);
+                        let sky = horizon.lerp(zenith, t);
+                        let sun = dir.dot(sun_dir).max(0.0).powf(sun_sharpness) * sun_boost;
+                        sky + Vec3::new(1.0, 0.90, 0.72) * sun
+                    } else {
+                        let g = (-dir.y).powf(0.5);
+                        Vec3::new(0.42, 0.48, 0.44).lerp(Vec3::new(0.18, 0.24, 0.18), g)
+                    };
+
+                    let idx = ((face * size + py) * size + px) * 4;
+                    data[idx] = (col.x.clamp(0.0, 1.0) * 255.0) as u8;
+                    data[idx + 1] = (col.y.clamp(0.0, 1.0) * 255.0) as u8;
+                    data[idx + 2] = (col.z.clamp(0.0, 1.0) * 255.0) as u8;
+                    data[idx + 3] = 255;
+                }
+            }
+        }
+
+        let mut img = Image::new(
+            Extent3d {
+                width: size as u32,
+                height: size as u32,
+                depth_or_array_layers: 6,
+            },
+            TextureDimension::D2,
+            data,
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+        );
+        img.texture_view_descriptor = Some(TextureViewDescriptor {
+            dimension: Some(TextureViewDimension::Cube),
+            ..default()
+        });
+        img.sampler = ImageSampler::linear();
+        img
+    };
+
+    (make_cube(32, 4.0, 0.45), make_cube(64, 24.0, 1.25))
+}
+
+#[inline]
+fn periodic_hash(x: usize, y: usize, period: usize, seed: u32) -> f32 {
+    let wx = (x % period) as u32;
+    let wy = (y % period) as u32;
+    let mut h = wx
+        .wrapping_mul(374_761_393)
+        .wrapping_add(wy.wrapping_mul(668_265_263))
+        .wrapping_add(seed.wrapping_mul(1_442_695_041));
+    h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
+    h ^= h >> 16;
+    (h & 0xFFFF) as f32 / 65535.0
+}
+
+#[inline]
+fn periodic_fbm(x: usize, y: usize, size: usize, freq: usize, seed: u32) -> f32 {
+    let fx = (x as f32 / size as f32) * freq as f32;
+    let fy = (y as f32 / size as f32) * freq as f32;
+    let x0 = fx.floor() as usize;
+    let y0 = fy.floor() as usize;
+    let u = fx - x0 as f32;
+    let v = fy - y0 as f32;
+    let su = u * u * (3.0 - 2.0 * u);
+    let sv = v * v * (3.0 - 2.0 * v);
+
+    let n00 = periodic_hash(x0, y0, freq, seed);
+    let n10 = periodic_hash(x0 + 1, y0, freq, seed);
+    let n01 = periodic_hash(x0, y0 + 1, freq, seed);
+    let n11 = periodic_hash(x0 + 1, y0 + 1, freq, seed);
+    (n00 * (1.0 - su) + n10 * su) * (1.0 - sv) + (n01 * (1.0 - su) + n11 * su) * sv
+}

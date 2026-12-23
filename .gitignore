@@ -1,0 +1,7 @@
+/target/
+/saves/
+/replays/
+HANDOFF.md
+*.swp
+*.swo
+.DS_Store

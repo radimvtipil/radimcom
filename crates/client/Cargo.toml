@@ -1,0 +1,35 @@
+[package]
+name = "radimcom"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "radimcom"
+path = "src/main.rs"
+
+[dependencies]
+sim_core = { path = "../sim_core" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+bevy = { version = "0.15", default-features = false, features = [
+    "bevy_asset",
+    "bevy_color",
+    "bevy_core_pipeline",
+    "bevy_gizmos",
+    "bevy_gltf",
+    "bevy_pbr",
+    "bevy_render",
+    "bevy_scene",
+    "bevy_sprite",
+    "bevy_state",
+    "bevy_text",
+    "bevy_ui",
+    "bevy_window",
+    "bevy_winit",
+    "default_font",
+    "hdr",
+    "multi_threaded",
+    "png",
+    "tonemapping_luts",
+    "wayland",
+    "x11",
+] }
