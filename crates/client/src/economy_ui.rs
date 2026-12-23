@@ -281,6 +281,9 @@ pub struct MassBarFill;
 pub struct EnergyBarFill;
 
 #[derive(Component)]
+pub struct ContextPanelRoot;
+
+#[derive(Component)]
 pub struct ContextPanelText;
 
 #[derive(Component)]
@@ -416,6 +419,7 @@ pub fn setup_economy_hud(mut commands: Commands) {
             },
             BackgroundColor(Color::srgba(0.04, 0.07, 0.11, 0.88)),
             BorderColor(Color::srgba(0.24, 0.48, 0.68, 0.65)),
+            ContextPanelRoot,
         ))
         .with_children(|parent| {
             parent.spawn((
@@ -1196,7 +1200,7 @@ pub fn handle_build_and_factory_input(
         ),
     >,
 ) {
-    if lobby.in_lobby || pause.open || runner.spectator {
+    if lobby.in_lobby || pause.open || runner.spectator || runner.is_replay_mode() {
         build_state.placing_kind = None;
         build_state.placing_template = None;
         build_state.template_slots.clear();
@@ -1946,7 +1950,7 @@ pub fn draw_build_ghost(
         With<BuildGhostVisual>,
     >,
 ) {
-    if lobby.in_lobby || pause.open || runner.spectator {
+    if lobby.in_lobby || pause.open || runner.spectator || runner.is_replay_mode() {
         for &ent in ghost_pool.body_pool.iter().chain(ghost_pool.turret_pool.iter()) {
             if let Ok((_, _, _, mut vis)) = ghost_q.get_mut(ent) {
                 *vis = Visibility::Hidden;
@@ -2317,10 +2321,23 @@ pub fn update_economy_and_context_hud(
             Without<CommandButtonLabel>,
         ),
     >,
+    mut ctx_root_q: Query<
+        &mut Node,
+        (
+            With<ContextPanelRoot>,
+            Without<MassBarFill>,
+            Without<EnergyBarFill>,
+            Without<CommandButtonRow>,
+            Without<CommandButtonSlot>,
+            Without<BuildTierTabRow>,
+            Without<BuildTierTabButton>,
+        ),
+    >,
     mut row_node_q: Query<
         &mut Node,
         (
             With<CommandButtonRow>,
+            Without<ContextPanelRoot>,
             Without<CommandButtonSlot>,
             Without<BuildTierTabRow>,
             Without<BuildTierTabButton>,
@@ -2332,6 +2349,7 @@ pub fn update_economy_and_context_hud(
         &mut Node,
         (
             With<BuildTierTabRow>,
+            Without<ContextPanelRoot>,
             Without<CommandButtonRow>,
             Without<CommandButtonSlot>,
             Without<BuildTierTabButton>,
@@ -2342,6 +2360,7 @@ pub fn update_economy_and_context_hud(
     mut tab_btn_q: Query<
         (&BuildTierTabButton, &mut Node, &mut BorderColor),
         (
+            Without<ContextPanelRoot>,
             Without<BuildTierTabRow>,
             Without<CommandButtonRow>,
             Without<CommandButtonSlot>,
@@ -2352,6 +2371,7 @@ pub fn update_economy_and_context_hud(
     mut btn_node_q: Query<
         (&CommandButtonSlot, &mut Node, &mut BorderColor),
         (
+            Without<ContextPanelRoot>,
             Without<CommandButtonRow>,
             Without<BuildTierTabRow>,
             Without<BuildTierTabButton>,
@@ -2367,6 +2387,7 @@ pub fn update_economy_and_context_hud(
         &mut Node,
         (
             With<MassBarFill>,
+            Without<ContextPanelRoot>,
             Without<EnergyBarFill>,
             Without<CommandButtonRow>,
             Without<CommandButtonSlot>,
@@ -2378,6 +2399,7 @@ pub fn update_economy_and_context_hud(
         &mut Node,
         (
             With<EnergyBarFill>,
+            Without<ContextPanelRoot>,
             Without<MassBarFill>,
             Without<CommandButtonRow>,
             Without<CommandButtonSlot>,
@@ -2386,15 +2408,28 @@ pub fn update_economy_and_context_hud(
         ),
     >,
 ) {
-    if runner.spectator {
-        // Live 2–8 AI Spectator Scoreboard comparing every active AI's Units, Mass & Energy income!
+    let observer_ui = runner.spectator || runner.is_replay_mode();
+    if let Ok(mut root) = ctx_root_q.get_single_mut() {
+        root.display = if observer_ui {
+            Display::None
+        } else {
+            Display::Flex
+        };
+    }
+
+    if observer_ui {
+        // Live 2–8 Player Scoreboard in Spectator & Replay modes (highlights active Fog-of-War POV!).
         if let Ok(mut text) = eco_text_q.get_single_mut() {
             const NAMES: [&str; 8] = [
                 "BLUE   ", "RED    ", "EMERALD", "GOLD   ", "VIOLET ", "ORANGE ", "TEAL   ",
                 "PINK   ",
             ];
             let mut lines = Vec::with_capacity(9);
-            lines.push("SPECTATOR SCOREBOARD (ALL AI)".to_string());
+            lines.push(if runner.is_replay_mode() {
+                "REPLAY SCOREBOARD".to_string()
+            } else {
+                "SPECTATOR SCOREBOARD (ALL AI)".to_string()
+            });
             let is_team_mode = matches!(
                 runner.world.game_mode,
                 sim_core::GameMode::Skirmish2v2 | sim_core::GameMode::Skirmish4v4
@@ -2403,6 +2438,11 @@ pub fn update_economy_and_context_hud(
                 if !runner.world.active_players[slot] {
                     continue;
                 }
+                let pov_mark = if runner.pov_team == Some(slot as u8) {
+                    ">"
+                } else {
+                    " "
+                };
                 let units = runner
                     .snapshot
                     .iter()
@@ -2416,7 +2456,7 @@ pub fn update_economy_and_context_hud(
                     fac_tag.to_string()
                 };
                 if runner.world.eliminated[slot] {
-                    lines.push(format!("{} [{}] :  ELIMINATED", NAMES[slot], team_tag));
+                    lines.push(format!("{}{} [{}] :  ELIMINATED", pov_mark, NAMES[slot], team_tag));
                 } else {
                     let m_inc = e.mass_income.to_f32();
                     let e_inc = e.energy_income.to_f32();
@@ -2435,8 +2475,8 @@ pub fn update_economy_and_context_hud(
                         format!("+{:.0}E", e_inc)
                     };
                     lines.push(format!(
-                        "{} [{}] : {:>3}u | {:>6} {:>6}",
-                        NAMES[slot], team_tag, units, m_str, e_str
+                        "{}{} [{}] : {:>3}u | {:>6} {:>6}",
+                        pov_mark, NAMES[slot], team_tag, units, m_str, e_str
                     ));
                 }
             }
@@ -2447,9 +2487,6 @@ pub fn update_economy_and_context_hud(
         }
         if let Ok(mut node) = energy_bar_q.get_single_mut() {
             node.width = Val::Percent(0.0);
-        }
-        if let Ok(mut ctx_text) = ctx_text_q.get_single_mut() {
-            **ctx_text = "SPECTATOR MODE  |  [+/-] Speed (up to 8x)  |  [Space] Pause  |  [F2] Fog  |  [F6] Sky  |  [F10] Lobby".into();
         }
         for mut row_node in row_node_q.iter_mut() {
             row_node.display = Display::None;
@@ -3063,11 +3100,17 @@ pub fn update_inspector_and_acu_upgrade_hud(
         if !lobby.in_lobby {
             const TEAM_TAGS: [&str; 8] = ["BLU", "RED", "EMR", "GLD", "VLT", "ORG", "TEL", "PNK"];
             let mut entries: Vec<String> = Vec::new();
+            let observer_mode = runner.spectator || runner.is_replay_mode();
             for u in &runner.snapshot {
-                if !runner.spectator && u.team != 0 {
+                let show_unit = if observer_mode {
+                    runner.pov_team.map_or(true, |t| u.team == t)
+                } else {
+                    u.team == 0
+                };
+                if !show_unit {
                     continue;
                 }
-                let prefix = if runner.spectator {
+                let prefix = if observer_mode && runner.pov_team.is_none() {
                     format!("[{}] ", TEAM_TAGS[u.team as usize % 8])
                 } else {
                     String::new()
@@ -3121,7 +3164,7 @@ pub fn update_inspector_and_acu_upgrade_hud(
         }
     }
 
-    let hide_all = lobby.in_lobby || runner.spectator;
+    let hide_all = lobby.in_lobby || runner.spectator || runner.is_replay_mode();
 
     // 1. Sync ACU Commander Enhancement strip when the player's ACU is selected!
     let selected_acu = if hide_all {

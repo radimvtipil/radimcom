@@ -6362,8 +6362,13 @@ impl SimWorld {
         h
     }
 
-    /// Fill an output buffer with lightweight 3D render snapshots.
+    /// Fill an output buffer with lightweight 3D render snapshots from Team 0's perspective.
     pub fn fill_render_snapshot(&self, out: &mut Vec<RenderUnit>) {
+        self.fill_render_snapshot_for_team(0, out);
+    }
+
+    /// Fill an output buffer with lightweight 3D render snapshots from `viewer`'s Fog-of-War perspective!
+    pub fn fill_render_snapshot_for_team(&self, viewer: TeamId, out: &mut Vec<RenderUnit>) {
         out.clear();
         out.reserve(self.ids.len().saturating_sub(out.capacity()));
         for i in 0..self.ids.len() {
@@ -6432,10 +6437,10 @@ impl SimWorld {
                 None
             };
 
-            let intel = if self.are_allies(0, self.teams[i]) {
+            let intel = if self.are_allies(viewer, self.teams[i]) {
                 IntelState::Visible
             } else {
-                self.classify_unit_for_team(0, i)
+                self.classify_unit_for_team(viewer, i)
             };
 
             let cargo_capacity = bp.cargo_capacity;
@@ -9036,6 +9041,51 @@ mod tests {
             world.unit_build_power(e_idx),
             Fx::from_int(80),
             "Rapid Engineer SACU must double build power to 80 BP!"
+        );
+    }
+
+    #[test]
+    fn render_snapshot_for_team_respects_per_player_fog_pov() {
+        let mut world = SimWorld::new(1337);
+        world.spawn_unit(0, UnitKind::Acu, Vec2Fx::from_ints(1200, 1200));
+        world.spawn_unit(1, UnitKind::Acu, Vec2Fx::from_ints(8800, 8800));
+        // Step a few ticks so initial vision grids populate for both Team 0 and Team 1.
+        for _ in 0..5 {
+            world.step();
+        }
+        let mut snap0 = Vec::new();
+        let mut snap1 = Vec::new();
+        world.fill_render_snapshot_for_team(0, &mut snap0);
+        world.fill_render_snapshot_for_team(1, &mut snap1);
+
+        let t0_acu_from_t0 = snap0
+            .iter()
+            .find(|u| u.team == 0 && u.kind == UnitKind::Acu)
+            .unwrap();
+        let t1_acu_from_t0 = snap0
+            .iter()
+            .find(|u| u.team == 1 && u.kind == UnitKind::Acu)
+            .unwrap();
+        assert_eq!(t0_acu_from_t0.intel, IntelState::Visible);
+        assert_eq!(
+            t1_acu_from_t0.intel,
+            IntelState::Hidden,
+            "Team 1 ACU across the map must be Hidden from Team 0 POV"
+        );
+
+        let t0_acu_from_t1 = snap1
+            .iter()
+            .find(|u| u.team == 0 && u.kind == UnitKind::Acu)
+            .unwrap();
+        let t1_acu_from_t1 = snap1
+            .iter()
+            .find(|u| u.team == 1 && u.kind == UnitKind::Acu)
+            .unwrap();
+        assert_eq!(t1_acu_from_t1.intel, IntelState::Visible);
+        assert_eq!(
+            t0_acu_from_t1.intel,
+            IntelState::Hidden,
+            "Team 0 ACU across the map must be Hidden from Team 1 POV"
         );
     }
 }

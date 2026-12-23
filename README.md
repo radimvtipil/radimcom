@@ -16,7 +16,7 @@ A modern, multi-threaded, deterministic large-scale RTS built in **Rust + Bevy 0
   - **6 Base Build Templates (`[TMPL]`)**, **Air Transport Auto-Ferry (`[Y]`)** with **Factory-to-Ferry Auto-Feed**, **Factory Pause (`[P]`)**, live **Build ETA / Drain Tooltips**, **T4 & Nuke Construction Tracker**, and floating **`+Mass` Reclaim Popups**.
 - **AI Personalities & 12-Wave Survival Defense:** Balanced, Rush, Turtle, Air Supremacy, and Experimental Rush AI personalities, Spectator All-AI mode, and 12-wave escalating Survival mode.
 - **Zero-Dependency Procedural Stereo Audio & Adaptive Soundtrack:** Streams live through PipeWire/PulseAudio with per-faction weapon SFX and a **5-layer adaptive battle soundtrack** (`Calm → Skirmish → Battle → Climax`) with faction musical themes and automatic SFX ducking.
-- **Deterministic Engine & Match Archives:** Fixed-point (`Q48.16`) 10 Hz simulation (`sim_core`), Quick-Save / Quick-Load (`F9`), Replay Viewer (`F5`), and Post-Match Score Screen & Timeline Graphs.
+- **Deterministic Engine, Replay Bar & Fog-of-War POV Switcher:** Fixed-point (`Q48.16`) 10 Hz simulation (`sim_core`), Quick-Save / Quick-Load (`F9`), Replay Viewer (`F5`) with live timeline progress, `0.5x–16x` speed presets, `+30s` skip, instant restart, per-player Fog-of-War POV switcher (available in both Replay & Spectator modes!), and Post-Match Score Screen & Timeline Graphs.
 
 ## Workspace Layout
 | Crate | Description |
@@ -31,7 +31,7 @@ cargo run --release                           # Launch Radim Commander Lobby (60
 cargo run --release -- --ffa hard --spectate  # Instant 4-AI Hard FFA Spectator War
 cargo run --release -- --survival normal      # Instant 12-Wave Survival Defense
 cargo run --release -- --map crater --biome lava --seed 42
-cargo test --workspace                        # Run all 47 deterministic & audio tests
+cargo test --workspace                        # Run all 48 deterministic & audio tests
 ```
 
 ## Key Controls

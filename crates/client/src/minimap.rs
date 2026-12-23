@@ -438,7 +438,8 @@ pub fn update_minimap_texture(
     let cam_hash = ((cam.focus.x as i64) as u64).wrapping_mul(73856093)
         ^ ((cam.focus.y as i64) as u64).wrapping_mul(19349663)
         ^ ((cam.distance as i64) as u64).wrapping_mul(83492791)
-        ^ (runner.fog_enabled as u64);
+        ^ (runner.fog_enabled as u64)
+        ^ ((runner.pov_team.map(|t| t as u64 + 1).unwrap_or(0)) << 3);
 
     let now_secs = time.elapsed_secs();
     let cam_moved = minimap.last_cam_hash != cam_hash;
@@ -460,7 +461,8 @@ pub fn update_minimap_texture(
     minimap.last_upload_secs = now_secs;
 
     let n = INTEL_GRID_SIZE;
-    let intel = &runner.world.intels[0];
+    let viewer = runner.viewer_team();
+    let intel = &runner.world.intels[viewer as usize];
     let fog_on = runner.fog_enabled;
 
     // 1. Base terrain tinted by Fog of War.
@@ -535,7 +537,7 @@ pub fn update_minimap_texture(
     };
 
     for u in &runner.snapshot {
-        let is_ally = runner.world.are_allies(0, u.team);
+        let is_ally = runner.world.are_allies(viewer, u.team);
         if fog_on && !is_ally && u.intel == IntelState::Hidden {
             continue;
         }

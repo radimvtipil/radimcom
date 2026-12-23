@@ -8,6 +8,7 @@ mod models;
 mod music;
 mod pause_menu;
 mod render;
+mod replay_bar;
 mod score_screen;
 mod selection;
 mod terrain_material;
@@ -39,6 +40,7 @@ use render::{
     step_simulation, sync_unit_visuals, update_adaptive_music, update_hud,
     update_reclaim_popups_ui, SimRunner,
 };
+use replay_bar::{setup_replay_bar_ui, update_replay_bar_ui};
 use score_screen::{
     handle_score_screen_interactions, setup_score_screen_ui, update_score_screen_ui,
 };
@@ -531,6 +533,7 @@ fn main() {
                 setup_lobby_ui,
                 setup_archive_browser_ui,
                 setup_pause_menu_ui,
+                setup_replay_bar_ui,
                 setup_score_screen_ui,
             )
                 .chain(),
@@ -542,6 +545,7 @@ fn main() {
                     update_archive_browser_ui,
                     update_lobby_ui,
                     update_pause_menu_ui,
+                    update_replay_bar_ui,
                     handle_score_screen_interactions,
                     apply_graphics_quality,
                     update_strategic_camera,

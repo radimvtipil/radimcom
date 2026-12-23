@@ -96,6 +96,8 @@ pub struct SimRunner {
     pub is_battle_mode: bool,
     /// When true, Slot 0 (Blue) is also controlled by `SkirmishAi` for full AI-vs-AI spectating!
     pub spectator: bool,
+    /// Optional Fog-of-War POV team in Replay / Spectator mode (`None` = Observer all-vision).
+    pub pov_team: Option<TeamId>,
     pub fog_enabled: bool,
     pub show_all_intel_rings: bool,
     pub ais: Vec<SkirmishAi>,
@@ -137,6 +139,7 @@ pub struct FogOfWarTexture {
     pub craters_dirty: bool,
     pub last_tick: u64,
     pub last_fog_enabled: bool,
+    pub last_pov_team: Option<TeamId>,
     pub last_tex_upload_secs: f32,
     pub last_mesh_deform_secs: f32,
     pub pending_mesh_craters: Vec<(f32, f32, f32, f32)>,
@@ -277,6 +280,7 @@ impl SimRunner {
             rally_marker: None,
             is_battle_mode,
             spectator,
+            pov_team: None,
             // Fog of war ON in Skirmish gameplay; OFF by default in Battle Showcase & Spectator mode.
             fog_enabled: !is_battle_mode && !spectator,
             show_all_intel_rings: false,
@@ -307,6 +311,65 @@ impl SimRunner {
 
     pub fn is_replay_mode(&self) -> bool {
         self.replay_playback.is_some()
+    }
+
+    /// Active Fog-of-War viewer team (`pov_team` in Replay/Spectator, or `0` in normal play).
+    pub fn viewer_team(&self) -> TeamId {
+        self.pov_team.unwrap_or(0)
+    }
+
+    /// Switch Fog-of-War POV in Replay or Spectator mode (`None` = Observer all-vision, `Some(t)` = Team `t`'s exact vision!).
+    pub fn set_pov_team(&mut self, team: Option<TeamId>) {
+        self.pov_team = team;
+        self.fog_enabled = team.is_some();
+        let viewer = self.viewer_team();
+        self.world.fill_render_snapshot_for_team(viewer, &mut self.snapshot);
+    }
+
+    /// Fast-forward a running replay deterministically by up to `ticks` (e.g. +30s = 300 ticks).
+    pub fn skip_replay_ticks(&mut self, ticks: u64) {
+        let Some(ref mut pb) = self.replay_playback else {
+            return;
+        };
+        let target_tick = (self.world.tick + ticks).min(pb.log.final_tick);
+        let mut discard_exp = Vec::new();
+        let mut discard_fire = Vec::new();
+        let mut discard_bc = Vec::new();
+        let mut discard_nuke = Vec::new();
+        let mut discard_alert = Vec::new();
+        let mut discard_rec = Vec::new();
+        while self.world.tick < target_tick {
+            while pb.cursor < pb.log.entries.len()
+                && pb.log.entries[pb.cursor].tick <= self.world.tick
+            {
+                self.world
+                    .enqueue_command(pb.log.entries[pb.cursor].command.clone());
+                pb.cursor += 1;
+            }
+            self.world.step();
+            self.world.drain_explosions(&mut discard_exp);
+            self.world.drain_fire_events(&mut discard_fire);
+            self.world.drain_build_completes(&mut discard_bc);
+            self.world.drain_nuke_launch_alerts(&mut discard_nuke);
+            self.world.drain_tactical_alerts(&mut discard_alert);
+            self.world.drain_reclaim_popups(&mut discard_rec);
+            discard_exp.clear();
+            discard_fire.clear();
+            discard_bc.clear();
+            discard_nuke.clear();
+            discard_alert.clear();
+            discard_rec.clear();
+            if self.world.tick >= pb.log.final_tick {
+                self.paused = true;
+                break;
+            }
+        }
+        let viewer = self.viewer_team();
+        self.world.fill_render_snapshot_for_team(viewer, &mut self.snapshot);
+        self.world.fill_projectile_snapshot(&mut self.projectiles);
+        self.active_explosions.clear();
+        self.active_ripples.clear();
+        self.active_reclaim_popups.clear();
     }
 
     pub fn save_to_file(&self, path: &str) -> Result<String, String> {
@@ -1021,6 +1084,7 @@ pub fn setup_scene(
         craters_dirty: false,
         last_tick: u64::MAX,
         last_fog_enabled: runner.fog_enabled,
+        last_pov_team: runner.pov_team,
         last_tex_upload_secs: -10.0,
         last_mesh_deform_secs: -10.0,
         pending_mesh_craters: Vec::new(),
@@ -1444,6 +1508,10 @@ pub fn step_simulation(
         let mut active_lights = light_q.iter().count() + if perf_mode { 5 } else { 0 };
         let fog_on = runner.fog_enabled;
         let is_spectator = runner.spectator;
+        let is_replay = runner.is_replay_mode();
+        let pov_team = runner.pov_team;
+        let viewer = runner.viewer_team();
+        let viewer_usize = viewer as usize;
 
         let SimRunner {
             ref mut world,
@@ -1462,7 +1530,7 @@ pub fn step_simulation(
             ref mut recoil_triggers,
             ..
         } = *runner;
-        world.fill_render_snapshot(snapshot);
+        world.fill_render_snapshot_for_team(viewer, snapshot);
         world.fill_projectile_snapshot(projectiles);
 
         raw_explosions.clear();
@@ -1479,7 +1547,12 @@ pub fn step_simulation(
         world.drain_reclaim_popups(raw_reclaim_popups);
 
         for rp in raw_reclaim_popups.drain(..) {
-            if !is_spectator && rp.team != 0 {
+            let show_rp = if is_spectator || is_replay {
+                pov_team.map_or(true, |t| rp.team == t)
+            } else {
+                rp.team == 0
+            };
+            if !show_rp {
                 continue;
             }
             if active_reclaim_popups.len() >= MAX_RECLAIM_POPUPS {
@@ -1519,9 +1592,9 @@ pub fn step_simulation(
                 TacticalAlertKind::NukeIntercepted => {
                     audio.play_spatial(SfxKind::SmdIntercept, pos3, cam_focus, cam_dist, 0.90);
                     let visible = !fog_on
-                        || is_spectator
-                        || world.are_allies(0, al.team)
-                        || world.intels[0].classify_pos(Vec2Fx::from_f32(al.pos[0], al.pos[2]))
+                        || world.are_allies(viewer, al.team)
+                        || world.intels[viewer_usize]
+                            .classify_pos(Vec2Fx::from_f32(al.pos[0], al.pos[2]))
                             != IntelState::Hidden;
                     if visible {
                         minimap.push_ping(
@@ -1535,14 +1608,14 @@ pub fn step_simulation(
                 }
                 TacticalAlertKind::ExperimentalBuilt => {
                     let visible = !fog_on
-                        || is_spectator
-                        || world.are_allies(0, al.team)
-                        || world.intels[0].classify_pos(Vec2Fx::from_f32(al.pos[0], al.pos[2]))
+                        || world.are_allies(viewer, al.team)
+                        || world.intels[viewer_usize]
+                            .classify_pos(Vec2Fx::from_f32(al.pos[0], al.pos[2]))
                             != IntelState::Hidden;
                     if visible {
                         let fac = world.factions[al.team as usize];
                         let unit_name = al.unit_kind.blueprint_for(fac).name;
-                        let is_friendly = !is_spectator && world.are_allies(0, al.team);
+                        let is_friendly = !is_spectator && world.are_allies(viewer, al.team);
                         if is_friendly || is_spectator {
                             audio.play_ui(SfxKind::AlertExperimental, 0.72);
                         } else {
@@ -1626,8 +1699,8 @@ pub fn step_simulation(
                 BeamKind::LightningStorm => SfxKind::LightningCrackle,
                 _ => continue,
             };
-            let is_ally = world.are_allies(0, u.team);
-            if fog_on && !is_spectator && !is_ally && u.intel == IntelState::Hidden {
+            let is_ally = world.are_allies(viewer, u.team);
+            if fog_on && !is_ally && u.intel == IntelState::Hidden {
                 continue;
             }
             audio.play_spatial(sfx, Vec3::from_array(u.pos), cam_focus, cam_dist, 0.58);
@@ -1637,7 +1710,7 @@ pub fn step_simulation(
         for fe in raw_fire_events.drain(..) {
             recoil_triggers.push(fe.shooter);
             let visible = !fog_on
-                || world.intels[0].classify_pos(Vec2Fx::from_f32(fe.pos[0], fe.pos[2]))
+                || world.intels[viewer_usize].classify_pos(Vec2Fx::from_f32(fe.pos[0], fe.pos[2]))
                     != IntelState::Hidden;
             if !visible {
                 continue;
@@ -1751,7 +1824,7 @@ pub fn step_simulation(
             let visible = ev.is_acu_nuke
                 || is_strat_nuke
                 || !fog_on
-                || world.intels[0].classify_pos(Vec2Fx::from_f32(ev.pos[0], ev.pos[2]))
+                || world.intels[viewer_usize].classify_pos(Vec2Fx::from_f32(ev.pos[0], ev.pos[2]))
                     != IntelState::Hidden;
             if !visible {
                 continue;
@@ -1871,8 +1944,8 @@ pub fn step_simulation(
                     ProjectileKind::Artillery | ProjectileKind::Missile | ProjectileKind::StrategicNuke
                 ) {
                     let visible = !fog_on
-                        || p.team == 0
-                        || world.intels[0].classify_pos(Vec2Fx::from_f32(p.pos[0], p.pos[2]))
+                        || p.team == viewer
+                        || world.intels[viewer_usize].classify_pos(Vec2Fx::from_f32(p.pos[0], p.pos[2]))
                             != IntelState::Hidden;
                     if visible {
                         spawn_artillery_smoke_wisp(
@@ -1885,8 +1958,8 @@ pub fn step_simulation(
                     }
                 } else if p.kind == ProjectileKind::Torpedo {
                     let visible = !fog_on
-                        || world.are_allies(0, p.team)
-                        || world.intels[0].classify_unit(
+                        || world.are_allies(viewer, p.team)
+                        || world.intels[viewer_usize].classify_unit(
                             Vec2Fx::from_f32(p.pos[0], p.pos[2]),
                             UnitKind::Submarine,
                         ) != IntelState::Hidden;
@@ -2000,7 +2073,7 @@ pub fn step_simulation(
                     let d_cam = Vec2::new(px - cam_focus.x, pz - cam_focus.y).length();
                     if d_cam < 900.0
                         && (!fog_on
-                            || world.intels[0].classify_pos(prop.pos) == IntelState::Visible)
+                            || world.intels[viewer_usize].classify_pos(prop.pos) == IntelState::Visible)
                     {
                         let py = world.terrain.sample_height_f32(px, pz);
                         spawn_wreck_smoke_puff(
@@ -2182,20 +2255,24 @@ pub fn sync_unit_visuals(
     // Re-upload the 1 MB 512×512 terrain albedo/fog texture immediately on Fog toggle,
     // and throttle routine fog/crater updates to 4 Hz (0.25 s) to eliminate 60 Hz VRAM churn!
     let now_secs = time.elapsed_secs();
-    let fog_toggled = fog_tex.last_fog_enabled != runner.fog_enabled;
+    let viewer = runner.viewer_team();
+    let viewer_usize = viewer as usize;
+    let fog_toggled =
+        fog_tex.last_fog_enabled != runner.fog_enabled || fog_tex.last_pov_team != runner.pov_team;
     let routine_dirty = fog_tex.craters_dirty || (runner.fog_enabled && fog_tex.last_tick != runner.world.tick);
     let need_fog_upload = fog_toggled || (routine_dirty && now_secs - fog_tex.last_tex_upload_secs >= 0.25);
     if need_fog_upload {
         if let Some(img) = images.get_mut(&fog_tex.handle) {
             composite_terrain_with_fog(
                 &fog_tex.base_albedo,
-                &runner.world.intels[0],
+                &runner.world.intels[viewer_usize],
                 runner.fog_enabled,
                 &mut img.data,
             );
             let _ = terrain_materials.get_mut(&fog_tex.terrain_material);
             fog_tex.last_tick = runner.world.tick;
             fog_tex.last_fog_enabled = runner.fog_enabled;
+            fog_tex.last_pov_team = runner.pov_team;
             fog_tex.craters_dirty = false;
             fog_tex.last_tex_upload_secs = now_secs;
         }
@@ -2272,7 +2349,7 @@ pub fn sync_unit_visuals(
         cache.unit_kind_index.insert(u.id, u.kind);
 
         let visually_seen =
-            !runner.fog_enabled || runner.world.are_allies(0, u.team) || u.intel == IntelState::Visible;
+            !runner.fog_enabled || runner.world.are_allies(viewer, u.team) || u.intel == IntelState::Visible;
         let show_mesh = !use_icons && visually_seen;
         let x = u.prev_pos[0] + (u.pos[0] - u.prev_pos[0]) * alpha;
         let y_base = u.prev_pos[1] + (u.pos[1] - u.prev_pos[1]) * alpha;
@@ -2815,11 +2892,11 @@ pub fn sync_unit_visuals(
         }
     }
 
-    let intel0 = &runner.world.intels[0];
+    let intel0 = &runner.world.intels[viewer_usize];
     for p in runner.projectiles.iter().take(180) {
         let visible = !use_icons
             && (!runner.fog_enabled
-                || runner.world.are_allies(0, p.team)
+                || runner.world.are_allies(viewer, p.team)
                 || intel0.classify_pos(Vec2Fx::from_f32(p.pos[0], p.pos[2])) != IntelState::Hidden);
         let head = Vec3::new(
             p.prev_pos[0] + (p.pos[0] - p.prev_pos[0]) * alpha,
@@ -2913,7 +2990,8 @@ pub fn draw_tactical_overlays(
     };
     let terrain = &runner.world.terrain;
     let use_icons = cam.distance >= StrategicCamera::ICON_LOD_DISTANCE;
-    let intel0 = &runner.world.intels[0];
+    let viewer = runner.viewer_team();
+    let intel0 = &runner.world.intels[viewer as usize];
     let night_boost = if weather.preset == LightingPreset::StormyDusk {
         1.42f32
     } else {
@@ -2971,7 +3049,7 @@ pub fn draw_tactical_overlays(
     // Flying 3D ballistic projectiles & tracers (hide enemy shots originating deep inside unexplored fog).
     for p in &runner.projectiles {
         if runner.fog_enabled
-            && !runner.world.are_allies(0, p.team)
+            && !runner.world.are_allies(viewer, p.team)
             && intel0.classify_pos(Vec2Fx::from_f32(p.pos[0], p.pos[2])) == IntelState::Hidden
         {
             continue;
@@ -3097,7 +3175,7 @@ pub fn draw_tactical_overlays(
         // Enemy fog-of-war handling:
         // - Hidden: render nothing.
         // - RadarBlip: render pulsing crimson radar contact (works at all zoom levels!).
-        if runner.fog_enabled && !runner.world.are_allies(0, u.team) {
+        if runner.fog_enabled && !runner.world.are_allies(viewer, u.team) {
             match u.intel {
                 IntelState::Hidden => continue,
                 IntelState::RadarBlip => {
@@ -3120,7 +3198,7 @@ pub fn draw_tactical_overlays(
         }
 
         // Draw Radar, Vision, Weapon & ACU Overcharge range rings for selected friendly units (or all radar rings on F3).
-        if u.team == 0 && u.build_progress >= 0.999 {
+        if u.team == viewer && u.build_progress >= 0.999 {
             if u.kind == UnitKind::Acu
                 && sel.command_mode == CommandMode::Overcharge
                 && sel.selected.contains(&u.id)
@@ -3714,7 +3792,7 @@ pub fn update_adaptive_music(
     let faction = if lobby.in_lobby {
         lobby.player_faction
     } else {
-        runner.world.factions[0]
+        runner.world.factions[runner.viewer_team() as usize]
     };
 
     if lobby.in_lobby {
@@ -3855,7 +3933,8 @@ pub fn update_hud(
         format!("{:.2}x (LAG)", runner.speed_mult)
     };
     let fog_tag = if runner.fog_enabled {
-        if runner.world.intels[0].radar_online {
+        let v = runner.viewer_team() as usize;
+        if runner.world.intels[v].radar_online {
             "ON"
         } else {
             "ON (NO RADAR)"

@@ -110,7 +110,7 @@ pub fn handle_selection_and_orders(
     mut runner: ResMut<SimRunner>,
     mut sel: ResMut<SelectionState>,
 ) {
-    if lobby.in_lobby || pause.open || runner.spectator {
+    if lobby.in_lobby || pause.open || runner.spectator || runner.is_replay_mode() {
         if !pause.open {
             sel.selected.clear();
         }
