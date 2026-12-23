@@ -1249,9 +1249,10 @@ pub fn setup_scene(
     });
     apply_biome_prop_materials(runner.biome, &mut materials, &mat_tree_h, &mat_rock_h);
 
-    // Scatter dense cosmetic pine groves & cliff boulders themed to the active biome!
+    // Scatter dense cosmetic pine/broadleaf groves & cliff boulders themed to the active biome!
     spawn_environment_scenery(
         &mut commands,
+        &mut meshes,
         &runner.world.terrain,
         mesh_tree_h.clone(),
         mesh_rock_h.clone(),
@@ -2207,6 +2208,7 @@ pub fn rebuild_map_visuals_if_needed(
     spawn_deposit_meshes(&mut commands, &mut meshes, &mut materials, terrain);
     spawn_environment_scenery(
         &mut commands,
+        &mut meshes,
         terrain,
         cache.mesh_tree.clone(),
         cache.mesh_rock.clone(),
