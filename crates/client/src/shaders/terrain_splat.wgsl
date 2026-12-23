@@ -34,6 +34,9 @@ struct TerrainBiomeParams {
 @group(2) @binding(105) var rock_detail: texture_2d<f32>;
 @group(2) @binding(106) var concrete_detail: texture_2d<f32>;
 @group(2) @binding(107) var<uniform> biome: TerrainBiomeParams;
+@group(2) @binding(108) var grass_normal: texture_2d<f32>;
+@group(2) @binding(109) var dirt_normal: texture_2d<f32>;
+@group(2) @binding(110) var rock_normal: texture_2d<f32>;
 
 @fragment
 fn fragment(
@@ -61,18 +64,38 @@ fn fragment(
     let d_mid  = textureSample(dirt_detail, detail_sampler, uv_mid);
     let dirt_s = mix(d_near, d_mid, 0.28);
 
-    // Triplanar-style vertical strata projection on steep cliffs so cliff walls stay razor sharp!
-    let rock_uv = vec2<f32>((in.world_position.x + in.world_position.z) * 0.028, in.world_position.y * 0.055);
-    let r_flat  = textureSample(rock_detail, detail_sampler, uv_near * 0.80);
-    let r_cliff = textureSample(rock_detail, detail_sampler, rock_uv);
-    let steepness = clamp(1.0 - in.world_normal.y, 0.0, 1.0);
-    let rock_s = mix(r_flat, r_cliff, smoothstep(0.08, 0.34, steepness));
+    // Full 3-Axis Triplanar Cliff Rock Projection (X, Y, Z) so steep canyons, crater walls & rims NEVER stretch!
+    let wn_abs = abs(in.world_normal);
+    let tri_p = pow(wn_abs, vec3<f32>(4.0));
+    let tri_w = tri_p / max(tri_p.x + tri_p.y + tri_p.z, 0.001);
+    let rock_uv_x = in.world_position.zy * vec2<f32>(0.028, 0.048);
+    let rock_uv_y = uv_near * 0.80;
+    let rock_uv_z = in.world_position.xy * vec2<f32>(0.028, 0.048);
+    let r_x = textureSample(rock_detail, detail_sampler, rock_uv_x);
+    let r_y = textureSample(rock_detail, detail_sampler, rock_uv_y);
+    let r_z = textureSample(rock_detail, detail_sampler, rock_uv_z);
+    let rock_s = r_x * tri_w.x + r_y * tri_w.y + r_z * tri_w.z;
 
     let conc_s = textureSample(concrete_detail, detail_sampler, in.world_position.xz * 0.036);
 
+    // Sample true 3x3 Scharr-baked normal maps (zero 2x2 dpdx/dpdy blockiness!).
+    let gn_near = textureSample(grass_normal, detail_sampler, uv_near).rg * 2.0 - 1.0;
+    let gn_mid  = textureSample(grass_normal, detail_sampler, uv_mid).rg * 2.0 - 1.0;
+    let g_norm  = mix(gn_near, gn_mid, 0.30);
+
+    let dn_near = textureSample(dirt_normal, detail_sampler, uv_near * 1.12).rg * 2.0 - 1.0;
+    let dn_mid  = textureSample(dirt_normal, detail_sampler, uv_mid).rg * 2.0 - 1.0;
+    let d_norm  = mix(dn_near, dn_mid, 0.28);
+
+    // Triplanar normal blending for rock cliffs!
+    let rn_x = textureSample(rock_normal, detail_sampler, rock_uv_x).rg * 2.0 - 1.0;
+    let rn_y = textureSample(rock_normal, detail_sampler, rock_uv_y).rg * 2.0 - 1.0;
+    let rn_z = textureSample(rock_normal, detail_sampler, rock_uv_z).rg * 2.0 - 1.0;
+    let rock_n_world = vec3<f32>(0.0, rn_x.y, rn_x.x) * tri_w.x
+        + vec3<f32>(rn_y.x, 0.0, rn_y.y) * tri_w.y
+        + vec3<f32>(rn_z.x, rn_z.y, 0.0) * tri_w.z;
+
     // True Height-Based PBR Splat Blending!
-    // Alpha channel of each detail map stores its surface micro-height so rocks, pebbles & concrete
-    // tiles poke sharply through grass instead of muddy linear fading.
     let h_g = w.r + grass_s.a * 0.42 * step(0.01, w.r);
     let h_d = w.g + dirt_s.a  * 0.46 * step(0.01, w.g);
     let h_r = w.b + rock_s.a  * 0.54 * step(0.01, w.b);
@@ -81,13 +104,11 @@ fn fragment(
     let bw = max(vec4<f32>(h_g, h_d, h_r, h_c) - vec4<f32>(max_h), vec4<f32>(0.0));
     let hw = bw / max(bw.r + bw.g + bw.b + bw.a, 0.001);
 
-    // Biome recoloring: preserves crisp high-frequency micro-contrast from photorealistic tiles
-    // while shifting Temperate meadows into Volcanic Obsidian, Arctic Tundra Snow, or Desert Mesa!
+    // Biome recoloring preserving crisp high-frequency micro-contrast!
     let recolor = biome.grass_tint.w;
     let g_luma = dot(grass_s.rgb, vec3<f32>(0.299, 0.587, 0.114));
     let d_luma = dot(dirt_s.rgb,  vec3<f32>(0.299, 0.587, 0.114));
     let r_luma = dot(rock_s.rgb,  vec3<f32>(0.299, 0.587, 0.114));
-    // Normalize detail contrast gently around ~0.82 so bright snow & sand stay luminous without clipping.
     let g_themed = biome.grass_tint.rgb * (0.52 + g_luma * 1.15);
     let d_themed = biome.dirt_tint.rgb  * (0.48 + d_luma * 1.15);
     let r_themed = biome.rock_tint.rgb  * (0.42 + r_luma * 1.25);
@@ -102,16 +123,18 @@ fn fragment(
     // Extract Fog-of-War luminance & crater darkening cleanly while letting real high-res textures shine!
     let macro_rgb = pbr_input.material.base_color.rgb;
     let macro_luma = max(dot(macro_rgb, vec3<f32>(0.299, 0.587, 0.114)), 0.0005);
-    // Temperate uses exact linear luma; themed biomes use perceptual sqrt scaling so dark Volcanic
-    // basalt and bright Arctic snow both keep crisp shadows, craters & Fog-of-War falloff!
     let vis_temperate = clamp(macro_luma * 8.5, 0.0, 1.35);
     let vis_themed = clamp(sqrt(macro_luma) * 2.55, 0.0, 1.24);
     let vis_shade = mix(vis_temperate, vis_themed, recolor);
     let macro_hue = clamp(macro_rgb / macro_luma, vec3<f32>(0.55), vec3<f32>(1.55));
-    let lit_detail = detail_rgb * vis_shade * mix(vec3<f32>(1.0), macro_hue, mix(0.35, 0.42, recolor));
+
+    // Micro-cavity Ambient Occlusion: deepens rock crevices, gravel gaps, and steep cliff undersides!
+    let steepness = clamp(1.0 - in.world_normal.y, 0.0, 1.0);
+    let micro_ao = mix(0.84, 1.06, detail_h) * mix(1.0, 0.86, steepness * hw.b);
+    let lit_detail = detail_rgb * vis_shade * micro_ao * mix(vec3<f32>(1.0), macro_hue, mix(0.35, 0.42, recolor));
 
     // Wet darkened shoreline band around water basins (water level = 19.2 m).
-    let wet = 1.0 - smoothstep(18.6, 21.6, in.world_position.y);
+    let wet = 1.0 - smoothstep(18.6, 21.8, in.world_position.y);
 
     // Subtle sunlit alpine frost / mesa dusting on the highest flat mountain ledges (>126 m)!
     let alpine = smoothstep(126.0, 174.0, in.world_position.y) * smoothstep(0.60, 0.90, in.world_normal.y);
@@ -126,30 +149,28 @@ fn fragment(
     let cloud_mask = smoothstep(0.32, 1.18, c1 * 0.62 + c2 * 0.38);
     let cloud_tint = mix(vec3<f32>(1.0), vec3<f32>(0.72, 0.77, 0.86), cloud_mask);
 
-    let final_rgb = alpine_rgb * mix(1.0, 0.64, wet) * cloud_tint;
-
+    let final_rgb = alpine_rgb * mix(1.0, 0.62, wet) * cloud_tint;
     pbr_input.material.base_color = vec4<f32>(final_rgb, pbr_input.material.base_color.a);
 
     // Volcanic Biome: glowing pulsing magma cracks along obsidian coastlines & deep craters!
     let magma_str = biome.peak_and_glow.w;
     if magma_str > 0.05 {
-        let crack = smoothstep(0.56, 0.86, 1.0 - detail_h);
-        let shore_heat = 1.0 - smoothstep(19.0, 23.4, in.world_position.y);
+        let crack = smoothstep(0.54, 0.86, 1.0 - detail_h);
+        let shore_heat = 1.0 - smoothstep(18.8, 24.0, in.world_position.y);
         let pulse = 0.78 + 0.22 * sin(t * 2.1 + in.world_position.x * 0.03 + in.world_position.z * 0.03);
         let heat = shore_heat * crack * magma_str * pulse * clamp(vis_shade, 0.15, 1.0);
-        pbr_input.material.emissive = vec4<f32>(vec3<f32>(2.4, 0.62, 0.08) * heat, 1.0);
+        pbr_input.material.emissive = vec4<f32>(vec3<f32>(2.8, 0.68, 0.10) * heat, 1.0);
     }
 
-    // Per-biome roughness (wet shorelines get glossy specular sheen; icy tundra sparkles; desert stays matte).
-    let biome_rough = 0.90 * hw.r + 0.84 * hw.g + 0.68 * hw.b + 0.56 * hw.a + biome.dirt_tint.w;
-    let wet_rough = mix(biome_rough, 0.18, wet * clamp(biome.rock_tint.w, 0.0, 1.0));
-    pbr_input.material.perceptual_roughness = clamp(wet_rough, 0.16, 0.98);
+    // Per-biome roughness (wet shorelines get glossy specular sheen; rocky crevices stay matte).
+    let biome_rough = 0.88 * hw.r + 0.82 * hw.g + 0.66 * hw.b + 0.54 * hw.a + biome.dirt_tint.w;
+    let wet_rough = mix(biome_rough, 0.16, wet * clamp(biome.rock_tint.w, 0.0, 1.0));
+    pbr_input.material.perceptual_roughness = clamp(wet_rough, 0.14, 0.98);
 
-    // Crisp per-pixel micro-bump perturbation from real texture height gradients so sunlight catches crevices!
-    let dx = dpdx(detail_h);
-    let dy = dpdy(detail_h);
-    let bump = mix(0.48, 0.92, hw.b + hw.a);
-    pbr_input.N = normalize(pbr_input.N + vec3<f32>(-dx * bump, 0.0, -dy * bump));
+    // Apply true blended normal-map perturbation across grass, dirt, and 3-axis triplanar rock!
+    let flat_n = g_norm * (hw.r * 0.44) + d_norm * (hw.g * 0.56);
+    let detail_n = vec3<f32>(flat_n.x, 0.0, flat_n.y) + rock_n_world * (hw.b * 0.80);
+    pbr_input.N = normalize(pbr_input.N + detail_n);
 
 #ifdef PREPASS_PIPELINE
     let out = deferred_output(in, pbr_input);

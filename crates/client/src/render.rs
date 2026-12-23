@@ -5,15 +5,16 @@ use crate::gltf_loader::GltfModelOverrides;
 use crate::lobby::{GraphicsQuality, LobbyState};
 use crate::minimap::MinimapState;
 use crate::models::{
-    build_armor_pbr_textures, build_mech_leg_mesh, build_rock_mesh, build_tree_mesh,
+    build_faction_armor_pbr_textures, build_mech_leg_mesh, build_rock_mesh, build_tree_mesh,
     build_turret_mesh, build_unit_mesh, build_wreck_mesh, turret_pivot_y, unit_leg_mounts,
 };
 use crate::pause_menu::PauseMenuState;
 use crate::selection::{CommandMode, SelectionState};
 use crate::terrain_material::{
-    build_seamless_detail_textures, build_sky_ibl_cubemaps, build_terrain_splat_map,
-    TerrainBiomeParams, TerrainMaterial, TerrainSplatExtension, UnitArmorExtension,
-    UnitArmorMaterial, WaterBiomeParams, WaterMaterial,
+    build_seamless_detail_textures, build_sky_ibl_cubemaps, build_terrain_detail_normal_map,
+    build_terrain_splat_map, build_water_depth_map, TerrainBiomeParams, TerrainMaterial,
+    TerrainSplatExtension, UnitArmorExtension, UnitArmorMaterial, UnitArmorParams,
+    WaterBiomeParams, WaterMaterial,
 };
 use crate::terrain_mesh::{
     apply_biome_prop_materials, build_terrain_base_albedo, build_terrain_mesh,
@@ -130,6 +131,7 @@ pub struct FogOfWarTexture {
     pub handle: Handle<Image>,
     pub terrain_normal: Handle<Image>,
     pub splat_map: Handle<Image>,
+    pub water_depth_map: Handle<Image>,
     pub terrain_material: Handle<TerrainMaterial>,
     pub water_material: Handle<WaterMaterial>,
     pub terrain_mesh: Handle<Mesh>,
@@ -137,6 +139,7 @@ pub struct FogOfWarTexture {
     pub base_albedo: Vec<[u8; 3]>,
     pub clean_albedo: Vec<[u8; 3]>,
     pub craters_dirty: bool,
+    pub water_depth_dirty: bool,
     pub last_tick: u64,
     pub last_fog_enabled: bool,
     pub last_pov_team: Option<TeamId>,
@@ -885,7 +888,7 @@ pub struct UnitAssetCache {
     pub body_meshes: HashMap<(Faction, UnitKind, TeamId), Handle<Mesh>>,
     pub turret_meshes: HashMap<(Faction, UnitKind, TeamId), Handle<Mesh>>,
     pub leg_meshes: HashMap<(Faction, UnitKind, TeamId), Handle<Mesh>>,
-    pub mat_unit: Handle<UnitArmorMaterial>,
+    pub mat_units: [Handle<UnitArmorMaterial>; 4],
     pub mat_ghost_queued: Handle<StandardMaterial>,
     pub mat_ghost_valid: Handle<StandardMaterial>,
     pub mat_ghost_invalid: Handle<StandardMaterial>,
@@ -896,6 +899,19 @@ pub struct UnitAssetCache {
     pub mesh_rock: Handle<Mesh>,
     pub mesh_tree: Handle<Mesh>,
     pub mesh_wreck: Handle<Mesh>,
+}
+
+impl UnitAssetCache {
+    #[inline]
+    pub fn mat_for_faction(&self, faction: Faction) -> Handle<UnitArmorMaterial> {
+        let idx = match faction {
+            Faction::Uef => 0,
+            Faction::Cybran => 1,
+            Faction::Aeon => 2,
+            Faction::Seraphim => 3,
+        };
+        self.mat_units[idx].clone()
+    }
 }
 
 pub fn unit_mesh_height(kind: UnitKind) -> f32 {
@@ -1039,10 +1055,14 @@ pub fn setup_scene(
     let terrain_normal_handle = images.add(build_terrain_normal_map(&runner.world.terrain));
     let splat_handle = images.add(build_terrain_splat_map(&runner.world.terrain));
     let (grass_img, dirt_img, rock_img, concrete_img) = build_seamless_detail_textures();
+    let grass_norm_handle = images.add(build_terrain_detail_normal_map(&grass_img, 1.95));
+    let dirt_norm_handle = images.add(build_terrain_detail_normal_map(&dirt_img, 2.35));
+    let rock_norm_handle = images.add(build_terrain_detail_normal_map(&rock_img, 3.25));
     let grass_handle = images.add(grass_img);
     let dirt_handle = images.add(dirt_img);
     let rock_handle = images.add(rock_img);
     let concrete_handle = images.add(concrete_img);
+    let water_depth_handle = images.add(build_water_depth_map(&runner.world.terrain));
 
     let terrain_mat_handle = terrain_materials.add(ExtendedMaterial {
         base: StandardMaterial {
@@ -1060,15 +1080,19 @@ pub fn setup_scene(
             rock_detail: rock_handle,
             concrete_detail: concrete_handle,
             biome: TerrainBiomeParams::from_biome(runner.biome),
+            grass_normal: grass_norm_handle,
+            dirt_normal: dirt_norm_handle,
+            rock_normal: rock_norm_handle,
         },
     });
-    // Animated reflective water/lava surface & atmospheric sky dome.
+    // Animated height-aware reflective water/lava/ice surface & atmospheric sky dome.
     let (sky_mat, water_mat_handle) = spawn_sky_and_horizon(
         &mut commands,
         &mut meshes,
         &mut materials,
         &mut water_materials,
         runner.biome,
+        water_depth_handle.clone(),
     );
     // `NotShadowCaster` prevents self-shadow acne while STILL receiving crisp shadows from all units/trees!
     let terrain_mesh_handle = meshes.add(build_terrain_mesh(&runner.world.terrain));
@@ -1076,12 +1100,14 @@ pub fn setup_scene(
         handle: fog_handle,
         terrain_normal: terrain_normal_handle,
         splat_map: splat_handle,
+        water_depth_map: water_depth_handle,
         terrain_material: terrain_mat_handle.clone(),
         water_material: water_mat_handle,
         terrain_mesh: terrain_mesh_handle.clone(),
         base_albedo,
         clean_albedo,
         craters_dirty: false,
+        water_depth_dirty: false,
         last_tick: u64::MAX,
         last_fog_enabled: runner.fog_enabled,
         last_pov_team: runner.pov_team,
@@ -1179,10 +1205,33 @@ pub fn setup_scene(
         }
     }
 
-    // Repeating 256x256 UEF riveted brushed-steel PBR armor panel textures!
-    let (armor_albedo_img, armor_normal_img) = build_armor_pbr_textures();
-    let armor_albedo_handle = images.add(armor_albedo_img);
-    let armor_normal_handle = images.add(armor_normal_img);
+    // Repeating 256×256 per-faction PBR armor material sets (Albedo + Scharr Normal + glTF Metallic/Roughness)!
+    let mat_units: [Handle<UnitArmorMaterial>; 4] = [
+        Faction::Uef,
+        Faction::Cybran,
+        Faction::Aeon,
+        Faction::Seraphim,
+    ]
+    .map(|fac| {
+        let (albedo_img, normal_img, mr_img) = build_faction_armor_pbr_textures(fac);
+        let albedo_h = images.add(albedo_img);
+        let normal_h = images.add(normal_img);
+        let mr_h = images.add(mr_img);
+        unit_armor_materials.add(ExtendedMaterial {
+            base: StandardMaterial {
+                base_color: Color::WHITE,
+                base_color_texture: Some(albedo_h),
+                normal_map_texture: Some(normal_h),
+                metallic_roughness_texture: Some(mr_h),
+                metallic: 1.0,
+                perceptual_roughness: 1.0,
+                ..default()
+            },
+            extension: UnitArmorExtension {
+                params: UnitArmorParams::from_faction(fac),
+            },
+        })
+    });
 
     let mesh_rock_h = meshes.add(build_rock_mesh());
     let mesh_tree_h = meshes.add(build_tree_mesh());
@@ -1273,17 +1322,7 @@ pub fn setup_scene(
         body_meshes,
         turret_meshes,
         leg_meshes,
-        mat_unit: unit_armor_materials.add(ExtendedMaterial {
-            base: StandardMaterial {
-                base_color: Color::WHITE,
-                base_color_texture: Some(armor_albedo_handle),
-                normal_map_texture: Some(armor_normal_handle),
-                metallic: 0.62,
-                perceptual_roughness: 0.30,
-                ..default()
-            },
-            extension: UnitArmorExtension::default(),
-        }),
+        mat_units,
         mat_ghost_queued,
         mat_ghost_valid,
         mat_ghost_invalid,
@@ -1930,6 +1969,9 @@ pub fn step_simulation(
                 }
                 fog_tex.last_mesh_deform_secs = now_secs;
             }
+            if nuke_crater_now {
+                fog_tex.water_depth_dirty = true;
+            }
         }
 
         // Emit lingering pale smoke wisps trailing behind arcing Lobo artillery shells!
@@ -2145,6 +2187,9 @@ pub fn rebuild_map_visuals_if_needed(
     if let Some(splat_img) = images.get_mut(&fog_tex.splat_map) {
         *splat_img = build_terrain_splat_map(terrain);
     }
+    if let Some(depth_img) = images.get_mut(&fog_tex.water_depth_map) {
+        *depth_img = build_water_depth_map(terrain);
+    }
     if let Some(tmat) = terrain_materials.get_mut(&fog_tex.terrain_material) {
         tmat.extension.biome = TerrainBiomeParams::from_biome(biome);
     }
@@ -2211,6 +2256,13 @@ pub fn sync_unit_visuals(
         *val = (*val - dt * 4.4).max(0.0);
         *val > 0.005
     });
+
+    if fog_tex.water_depth_dirty {
+        fog_tex.water_depth_dirty = false;
+        if let Some(depth_img) = images.get_mut(&fog_tex.water_depth_map) {
+            *depth_img = build_water_depth_map(&runner.world.terrain);
+        }
+    }
 
     // Flush all cached unit/prop/projectile entities & restore terrain craters whenever a new match starts!
     if runner.needs_visual_reset {
@@ -2488,7 +2540,7 @@ pub fn sync_unit_visuals(
                 commands
                     .spawn((
                         Mesh3d(mesh),
-                        MeshMaterial3d(cache.mat_unit.clone()),
+                        MeshMaterial3d(cache.mat_for_faction(u.faction)),
                         tf,
                         vis,
                         UnitVisual,
@@ -2597,7 +2649,7 @@ pub fn sync_unit_visuals(
                         let ent = commands
                             .spawn((
                                 Mesh3d(l_mesh.clone()),
-                                MeshMaterial3d(cache.mat_unit.clone()),
+                                MeshMaterial3d(cache.mat_for_faction(u.faction)),
                                 target_tf,
                                 vis,
                                 MechLegVisual,
@@ -2707,7 +2759,7 @@ pub fn sync_unit_visuals(
                     let t_ent = commands
                         .spawn((
                             Mesh3d(t_mesh),
-                            MeshMaterial3d(cache.mat_unit.clone()),
+                            MeshMaterial3d(cache.mat_for_faction(u.faction)),
                             Transform::from_translation(t_pos)
                                 .with_rotation(turret_rot)
                                 .with_scale(Vec3::new(1.0, h_scale, 1.0)),
@@ -2847,7 +2899,7 @@ pub fn sync_unit_visuals(
                 commands
                     .spawn((
                         Mesh3d(cache.mesh_wreck.clone()),
-                        MeshMaterial3d(cache.mat_unit.clone()),
+                        MeshMaterial3d(cache.mat_for_faction(Faction::Uef)),
                         Transform::from_xyz(px, py, pz).with_rotation(rot),
                         vis,
                         NotShadowCaster,

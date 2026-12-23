@@ -243,18 +243,21 @@ impl MeshBuilder {
     }
 }
 
-/// Generate a crisp repeating 256×256 UEF brushed-steel armor panel albedo & normal map pair!
+/// Generate a crisp repeating 256×256 per-faction PBR texture triplet:
+/// `(albedo_detail, tangent_normal_map, metallic_roughness_map)` (glTF convention: G=roughness, B=metallic).
 ///
-/// Multiplied over vertex colors, this adds recessed armor panel seams, corner rivets, and
-/// brushed industrial metal grain to every UEF tank, mech, and structure.
-pub fn build_armor_pbr_textures() -> (Image, Image) {
+/// - **UEF**: Riveted heavy naval steel plates, recessed weld seams, corner bolts & brushed metal grain.
+/// - **Cybran**: Dark carbon-titanium hexagonal stealth cells, diagonal ribs & crimson circuit seams.
+/// - **Aeon**: Smooth pearlescent porcelain-alloy curves, concentric rings & fine energy channels.
+/// - **Seraphim**: Hammered ceremonial bronze-ivory armor scales & curved luminous glyph channels.
+pub fn build_faction_armor_pbr_textures(faction: Faction) -> (Image, Image, Image) {
     let size = 256usize;
     let mut height = vec![0.5f32; size * size];
     let mut albedo = vec![0u8; size * size * 4];
+    let mut mr_rgba = vec![0u8; size * size * 4];
 
     for y in 0..size {
         for x in 0..size {
-            // Subtle brushed horizontal metal grain.
             let grain = ((((x.wrapping_mul(73856093) ^ y.wrapping_mul(19349663)) & 255) as f32)
                 / 255.0
                 - 0.5)
@@ -262,59 +265,153 @@ pub fn build_armor_pbr_textures() -> (Image, Image) {
             let brush = ((((y.wrapping_mul(83492791) ^ (x / 8)) & 255) as f32) / 255.0 - 0.5)
                 * 0.04;
 
-            // Major armor plate grid every 64 px + secondary seam at 32 px.
-            let mx = x % 64;
-            let my = y % 64;
-            let on_major_seam = mx <= 1 || mx >= 63 || my <= 1 || my >= 63;
-            let on_bevel = !on_major_seam && (mx == 2 || mx == 62 || my == 2 || my == 62);
-            let on_sub_seam = (x % 32 == 0) && (y % 64 > 10 && y % 64 < 54);
+            let (h, rgb_mul, rough, metal): (f32, [f32; 3], f32, f32) = match faction {
+                Faction::Uef => {
+                    // Heavy riveted industrial steel armor plates with chamfered bevels & corner bolts.
+                    let mx = x % 64;
+                    let my = y % 64;
+                    let on_major_seam = mx <= 1 || mx >= 63 || my <= 1 || my >= 63;
+                    let on_bevel = !on_major_seam && (mx == 2 || mx == 62 || my == 2 || my == 62);
+                    let on_sub_seam = (x % 32 == 0) && (my > 10 && my < 54);
+                    let rx = mx.min(64 - mx);
+                    let ry = my.min(64 - my);
+                    let is_rivet = (rx == 6 || rx == 7) && (ry == 6 || ry == 7);
+                    // Subtle recessed ventilation louvers on alternate plates.
+                    let panel_id = ((x / 64) * 7 + (y / 64) * 13) & 3;
+                    let is_vent = panel_id == 2 && (mx > 16 && mx < 48) && (my > 22 && my < 42) && (my % 4 == 0);
+                    let panel_shade = match panel_id {
+                        0 => 0.96,
+                        1 => 1.01,
+                        2 => 0.91,
+                        _ => 1.04,
+                    };
 
-            // Corner rivets near panel intersections.
-            let rx = mx.min(64 - mx);
-            let ry = my.min(64 - my);
-            let is_rivet = (rx == 6 || rx == 7) && (ry == 6 || ry == 7);
+                    if on_major_seam {
+                        (0.10, [0.50, 0.52, 0.56], 0.68, 0.40)
+                    } else if is_vent {
+                        (0.16, [0.42, 0.45, 0.50], 0.62, 0.55)
+                    } else if on_sub_seam {
+                        (0.26, [0.70, 0.72, 0.75], 0.54, 0.58)
+                    } else if is_rivet {
+                        (0.88, [1.08, 1.09, 1.10], 0.22, 0.90)
+                    } else if on_bevel {
+                        (0.68, [1.06, 1.07, 1.08], 0.24, 0.86)
+                    } else {
+                        let s = (panel_shade + grain + brush).clamp(0.76, 1.08);
+                        (0.50 + grain * 0.45, [s * 0.99, s, s * 1.02], (0.34 + grain * 1.1).clamp(0.22, 0.50), 0.72)
+                    }
+                }
+                Faction::Cybran => {
+                    // Hexagonal stealth carbon-titanium cells + sharp diagonal ribs + dark recessed circuit channels.
+                    let fx = x as f32 / 32.0;
+                    let fy = y as f32 / 27.7128; // sqrt(3)/2 * 32 for crisp seamless hex pitch
+                    let row = fy.floor() as i32;
+                    let sx = fx + if (row & 1) != 0 { 0.5 } else { 0.0 };
+                    let lx = sx.fract() - 0.5;
+                    let ly = fy.fract() - 0.5;
+                    let hex_d = lx.abs().max(lx.abs() * 0.5 + ly.abs() * 0.866);
+                    let on_hex_groove = hex_d > 0.445;
+                    let on_hex_ridge = !on_hex_groove && hex_d > 0.395;
+                    let diag = ((x + y) % 64) as i32;
+                    let on_rib = diag <= 2 || diag >= 62;
+                    let cell_hash = (((sx.floor() as i32).wrapping_mul(17) ^ row.wrapping_mul(31)) & 3) as usize;
+                    let cell_shade = [0.90, 0.97, 0.85, 1.02][cell_hash];
 
-            // Slight per-panel brightness tint so adjacent steel plates read crisply.
-            let panel_id = ((x / 64) * 7 + (y / 64) * 13) & 3;
-            let panel_shade = match panel_id {
-                0 => 0.96,
-                1 => 1.00,
-                2 => 0.92,
-                _ => 1.03,
-            };
+                    if on_rib {
+                        (0.84, [1.04, 0.94, 0.95], 0.22, 0.88)
+                    } else if on_hex_groove {
+                        // Recessed crimson-tinted seam channel
+                        (0.10, [0.58, 0.38, 0.40], 0.55, 0.45)
+                    } else if on_hex_ridge {
+                        (0.66, [1.05, 1.00, 1.02], 0.25, 0.84)
+                    } else {
+                        let weave = if ((x / 2 + y / 2) & 1) == 0 { 0.025 } else { -0.025 };
+                        let s = (cell_shade + grain * 0.8 + weave).clamp(0.72, 1.06);
+                        (0.50 + weave * 1.4, [s, s * 0.98, s * 1.01], (0.30 + weave).clamp(0.20, 0.42), 0.78)
+                    }
+                }
+                Faction::Aeon => {
+                    // Sculpted smooth pearlescent porcelain-alloy curves with concentric energy filigree rings.
+                    let u = (x as f32 / size as f32) * std::f32::consts::TAU;
+                    let v = (y as f32 / size as f32) * std::f32::consts::TAU;
+                    // Smooth flowing sinusoidal panel contours (100% periodic!).
+                    let flow = (u * 2.0 + (v * 2.0).sin() * 0.8).sin() * 0.5 + 0.5;
+                    let ring_wave = ((u * 4.0).cos() * (v * 4.0).cos()).abs();
+                    let on_filigree = (flow - 0.5).abs() < 0.042;
+                    let on_gold_trim = !on_filigree && (flow - 0.5).abs() < 0.075;
+                    let on_node = ring_wave > 0.93;
 
-            let (h, lum) = if on_major_seam {
-                (0.12, 0.52)
-            } else if on_sub_seam {
-                (0.28, 0.72)
-            } else if is_rivet {
-                (0.86, 1.06)
-            } else if on_bevel {
-                (0.62, 1.05)
-            } else {
-                (0.50 + grain * 0.4, (panel_shade + grain + brush).clamp(0.75, 1.08))
+                    if on_filigree {
+                        (0.18, [0.76, 1.04, 0.94], 0.18, 0.65)
+                    } else if on_gold_trim {
+                        (0.74, [1.08, 1.05, 0.94], 0.16, 0.82)
+                    } else if on_node {
+                        (0.82, [1.06, 1.08, 1.05], 0.14, 0.75)
+                    } else {
+                        let pearl = 0.96 + (flow - 0.5) * 0.08 + grain * 0.35;
+                        (0.52 + (flow - 0.5) * 0.16, [pearl * 0.99, pearl * 1.02, pearl * 1.01], 0.20, 0.42)
+                    }
+                }
+                Faction::Seraphim => {
+                    // Hammered bronze-ivory organic overlapping armor scales & glowing solar glyph grooves.
+                    let u = (x as f32 / size as f32) * std::f32::consts::TAU;
+                    let v = (y as f32 / size as f32) * std::f32::consts::TAU;
+                    let scale_x = (x as f32 / 32.0) + ((y / 32) & 1) as f32 * 0.5;
+                    let scale_y = y as f32 / 32.0;
+                    let lx = scale_x.fract() - 0.5;
+                    let ly = scale_y.fract() - 0.5;
+                    let rad = (lx * lx + ly * ly * 1.25).sqrt();
+                    let on_scale_edge = (rad - 0.46).abs() < 0.055;
+                    let glyph = ((u * 3.0 + v * 3.0).sin() * (u * 3.0 - v * 3.0).cos()).abs();
+                    let on_glyph = glyph < 0.045 && rad < 0.36;
+                    let hammer = ((u * 12.0).sin() * (v * 12.0).cos()) * 0.04;
+
+                    if on_glyph {
+                        (0.20, [1.10, 0.98, 0.72], 0.18, 0.92)
+                    } else if on_scale_edge {
+                        (0.16, [0.64, 0.58, 0.48], 0.46, 0.62)
+                    } else {
+                        let dome = (0.48 - rad).max(0.0) * 0.85;
+                        let s = (0.94 + dome * 0.22 + hammer + grain * 0.5).clamp(0.78, 1.09);
+                        (0.42 + dome * 0.55 + hammer, [s * 1.04, s * 1.00, s * 0.92], (0.26 - dome * 0.10).clamp(0.16, 0.36), 0.82)
+                    }
+                }
             };
 
             height[y * size + x] = h;
-            let v = (lum * 238.0).clamp(60.0, 255.0) as u8;
             let off = (y * size + x) * 4;
-            albedo[off] = v;
-            albedo[off + 1] = v;
-            albedo[off + 2] = v;
+            albedo[off] = (rgb_mul[0] * 238.0).clamp(48.0, 255.0) as u8;
+            albedo[off + 1] = (rgb_mul[1] * 238.0).clamp(48.0, 255.0) as u8;
+            albedo[off + 2] = (rgb_mul[2] * 238.0).clamp(48.0, 255.0) as u8;
             albedo[off + 3] = 255;
+
+            // glTF Metallic-Roughness packing: G = perceptual roughness, B = metallic!
+            mr_rgba[off] = 255;
+            mr_rgba[off + 1] = (rough.clamp(0.08, 0.96) * 255.0) as u8;
+            mr_rgba[off + 2] = (metal.clamp(0.0, 1.0) * 255.0) as u8;
+            mr_rgba[off + 3] = 255;
         }
     }
 
-    // Derive crisp tangent-space normal map from armor panel heights.
+    // Derive crisp 3×3 Scharr tangent-space normal map from armor plate heights!
     let mut normal_rgba = vec![0u8; size * size * 4];
-    let strength = 2.6f32;
+    let strength = match faction {
+        Faction::Uef => 2.9f32,
+        Faction::Cybran => 3.2,
+        Faction::Aeon => 2.1,
+        Faction::Seraphim => 2.7,
+    };
     for y in 0..size {
+        let ym = (y + size - 1) % size;
+        let yp = (y + 1) % size;
         for x in 0..size {
-            let hl = height[y * size + (x + size - 1) % size];
-            let hr = height[y * size + (x + 1) % size];
-            let hd = height[((y + size - 1) % size) * size + x];
-            let hu = height[((y + 1) % size) * size + x];
-            let n = Vec3::new((hl - hr) * strength, (hd - hu) * strength, 1.0).normalize();
+            let xm = (x + size - 1) % size;
+            let xp = (x + 1) % size;
+            let gx = (3.0 * height[ym * size + xp] + 10.0 * height[y * size + xp] + 3.0 * height[yp * size + xp])
+                - (3.0 * height[ym * size + xm] + 10.0 * height[y * size + xm] + 3.0 * height[yp * size + xm]);
+            let gy = (3.0 * height[yp * size + xm] + 10.0 * height[yp * size + x] + 3.0 * height[yp * size + xp])
+                - (3.0 * height[ym * size + xm] + 10.0 * height[ym * size + x] + 3.0 * height[ym * size + xp]);
+            let n = Vec3::new((-gx / 16.0) * strength, (-gy / 16.0) * strength, 1.0).normalize();
             let off = (y * size + x) * 4;
             normal_rgba[off] = ((n.x * 0.5 + 0.5) * 255.0) as u8;
             normal_rgba[off + 1] = ((n.y * 0.5 + 0.5) * 255.0) as u8;
@@ -348,6 +445,7 @@ pub fn build_armor_pbr_textures() -> (Image, Image) {
     (
         make_repeating(albedo, TextureFormat::Rgba8UnormSrgb),
         make_repeating(normal_rgba, TextureFormat::Rgba8Unorm),
+        make_repeating(mr_rgba, TextureFormat::Rgba8Unorm),
     )
 }
 

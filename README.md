@@ -14,13 +14,13 @@ A modern, multi-threaded, deterministic large-scale RTS built in **Rust + Bevy 0
 | :---: | :---: |
 | ![Skirmish Lobby](docs/screenshots/lobby.jpg) | ![Strategic Zoom & Spectator POV Bar](docs/screenshots/spectator_strategic.jpg) |
 
-| **Volcanic Lava Biome Combined-Arms Clash** | **Close-Up 3D Combined-Arms Battle (UEF vs Cybran)** |
+| **Volcanic Lava Naval Straits Battle** | **Height-Aware Coastal Water, Surf Foam & PBR Armor** |
 | :---: | :---: |
-| ![Volcanic Lava Battle](docs/screenshots/battle_volcanic.jpg) | ![Temperate 3D Battle](docs/screenshots/battle_temperate.jpg) |
+| ![Volcanic Lava Battle](docs/screenshots/battle_volcanic.jpg) | ![Coastal Straits & Surf Foam](docs/screenshots/coastal_straits.jpg) |
 
 ## Highlights
-- **4 Complete Factions (T1–T4 Experimentals):** **UEF**, **Cybran Nation**, **Aeon Illuminate**, and **Seraphim** — each with custom T1–T3 & T4 3D silhouettes, unique faction traits (Radar Stealth, Shields, Auto-Regen, 16 Experimentals), and per-faction procedural weapon & UI audio signatures.
-- **10.24 km Battlefields up to 8 Players:** Handcrafted presets + **Procedural Symmetrical Map Generator** (`Continents`, `Islands`, `Canyons`, `Crater`) with custom seeds and **4 Live-Swappable Biomes** (`Temperate`, `Volcanic Lava`, `Arctic Tundra`, `Desert Mesa`).
+- **4 Complete Factions (T1–T4 Experimentals) with Custom PBR Armor:** **UEF**, **Cybran Nation**, **Aeon Illuminate**, and **Seraphim** — each with distinct T1–T4 3D silhouettes, procedural per-faction PBR armor textures (Albedo, Scharr Normal Maps, Metallic/Roughness & animated Fresnel/circuitry shaders), unique traits (Radar Stealth, Shields, Auto-Regen, 16 Experimentals), and per-faction weapon/UI audio signatures.
+- **10.24 km Battlefields & Next-Gen Terrain/Water Shaders:** Handcrafted presets + **Procedural Symmetrical Map Generator** (`Continents`, `Islands`, `Canyons`, `Crater`) with custom seeds, **4 Live-Swappable Biomes** (`Temperate`, `Volcanic Lava`, `Arctic Tundra`, `Desert Mesa`), Scharr normal-mapped **3-axis triplanar cliff rock**, and a **height-aware animated water/lava/ice shader** with turquoise shallows, lapping shoreline surf foam, and glowing volcanic coastlines on every map and flooded nuke crater.
 - **Deep Classic SupCom Macro & Late-Game Mechanics:**
   - Full **Adjacency Economy Bonuses** (`MassStorage`, `EnergyStorage`, `PowerGenerator`/`HydroPlant`) with live color-coded link beams.
   - **Overlapping Shield Sharing** across adjacent allied shield domes.

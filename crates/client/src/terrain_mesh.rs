@@ -544,13 +544,14 @@ pub fn build_terrain_normal_map(terrain: &TerrainMap) -> Image {
     img
 }
 
-/// Spawn an animated reflective water/lava surface and atmospheric gradient Sky Dome.
+/// Spawn an animated height-aware reflective water/lava/ice surface and atmospheric gradient Sky Dome.
 pub fn spawn_sky_and_horizon(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     materials: &mut Assets<StandardMaterial>,
     water_materials: &mut Assets<WaterMaterial>,
     biome: BiomeTheme,
+    water_depth_map: Handle<Image>,
 ) -> (Handle<StandardMaterial>, Handle<WaterMaterial>) {
     let half = DEFAULT_MAP_SIZE_M as f32 * 0.5;
 
@@ -565,6 +566,7 @@ pub fn spawn_sky_and_horizon(
         },
         extension: WaterExtension {
             params: WaterBiomeParams::from_biome(biome),
+            depth_map: water_depth_map,
         },
     });
     commands.spawn((

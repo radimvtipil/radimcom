@@ -7,7 +7,7 @@ use bevy::render::render_resource::{
     AsBindGroup, Extent3d, ShaderRef, TextureDimension, TextureFormat, TextureViewDescriptor,
     TextureViewDimension,
 };
-use sim_core::{TerrainMap, DEFAULT_MAP_SIZE_M};
+use sim_core::{TerrainMap, DEFAULT_MAP_SIZE_M, WATER_LEVEL_M_F32};
 use std::path::Path;
 
 pub const TERRAIN_SPLAT_SHADER_HANDLE: Handle<Shader> =
@@ -58,7 +58,51 @@ impl Plugin for TerrainSplatPlugin {
 mod biome_uniforms {
     use bevy::prelude::*;
     use bevy::render::render_resource::ShaderType;
-    use sim_core::BiomeTheme;
+    use sim_core::{BiomeTheme, Faction};
+
+    /// Per-faction PBR armor shader uniforms for `shaders/unit_armor.wgsl`.
+    #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
+    pub struct UnitArmorParams {
+        /// xyz = faction Fresnel rim tint, w = rim intensity
+        pub rim_and_power: Vec4,
+        /// xyz = micro-panel energy vein emissive color, w = vein intensity
+        pub vein_and_strength: Vec4,
+        /// x = clearcoat specular boost, y = top-lit curvature contrast, z = faction mode (0..3), w = unused
+        pub clearcoat_and_mode: Vec4,
+    }
+
+    impl UnitArmorParams {
+        pub fn from_faction(faction: Faction) -> Self {
+            match faction {
+                Faction::Uef => Self {
+                    rim_and_power: Vec4::new(0.42, 0.72, 1.00, 0.22),
+                    vein_and_strength: Vec4::new(0.28, 0.82, 1.00, 0.10),
+                    clearcoat_and_mode: Vec4::new(0.28, 0.22, 0.0, 0.0),
+                },
+                Faction::Cybran => Self {
+                    rim_and_power: Vec4::new(1.00, 0.26, 0.34, 0.28),
+                    vein_and_strength: Vec4::new(1.00, 0.14, 0.20, 0.42),
+                    clearcoat_and_mode: Vec4::new(0.36, 0.26, 1.0, 0.0),
+                },
+                Faction::Aeon => Self {
+                    rim_and_power: Vec4::new(0.36, 1.00, 0.74, 0.30),
+                    vein_and_strength: Vec4::new(0.24, 1.00, 0.68, 0.34),
+                    clearcoat_and_mode: Vec4::new(0.65, 0.20, 2.0, 0.0),
+                },
+                Faction::Seraphim => Self {
+                    rim_and_power: Vec4::new(1.00, 0.80, 0.32, 0.32),
+                    vein_and_strength: Vec4::new(1.00, 0.76, 0.22, 0.38),
+                    clearcoat_and_mode: Vec4::new(0.55, 0.24, 3.0, 0.0),
+                },
+            }
+        }
+    }
+
+    impl Default for UnitArmorParams {
+        fn default() -> Self {
+            Self::from_faction(Faction::Uef)
+        }
+    }
 
     /// Per-biome uniform parameters driving `shaders/water.wgsl` (Ocean, Volcanic Magma, Arctic Sea, Desert Oasis).
     #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
@@ -161,13 +205,16 @@ mod biome_uniforms {
     }
 }
 
-pub use biome_uniforms::{TerrainBiomeParams, WaterBiomeParams};
+pub use biome_uniforms::{TerrainBiomeParams, UnitArmorParams, WaterBiomeParams};
 
-/// Animated reflective water/lava surface extension driven by `globals.time` in `shaders/water.wgsl`.
+/// Animated height-aware reflective water/lava/ice surface extension driven by `globals.time` in `shaders/water.wgsl`.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
 pub struct WaterExtension {
     #[uniform(100)]
     pub params: WaterBiomeParams,
+    #[texture(101)]
+    #[sampler(102)]
+    pub depth_map: Handle<Image>,
 }
 
 impl MaterialExtension for WaterExtension {
@@ -176,9 +223,13 @@ impl MaterialExtension for WaterExtension {
     }
 }
 
-/// UEF PBR armor shader adding per-vertex HDR glowing visors/reactors/lights + metallic Fresnel rim.
+/// Per-faction PBR armor shader adding HDR glowing visors/reactors, faction Fresnel rim,
+/// subtle animated energy seams, and clearcoat specular highlights.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
-pub struct UnitArmorExtension {}
+pub struct UnitArmorExtension {
+    #[uniform(100)]
+    pub params: UnitArmorParams,
+}
 
 impl MaterialExtension for UnitArmorExtension {
     fn fragment_shader() -> ShaderRef {
@@ -187,7 +238,7 @@ impl MaterialExtension for UnitArmorExtension {
 }
 
 /// Custom Bevy `MaterialExtension` blending 4 seamlessly-tiled high-res PBR terrain detail maps
-/// over our live 512×512 Macro Albedo + Fog-of-War + Battle Crater texture.
+/// + 3 derived Scharr normal maps over our live 512×512 Macro Albedo + Fog-of-War + Battle Crater texture.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone)]
 pub struct TerrainSplatExtension {
     #[texture(100)]
@@ -204,6 +255,12 @@ pub struct TerrainSplatExtension {
     pub concrete_detail: Handle<Image>,
     #[uniform(107)]
     pub biome: TerrainBiomeParams,
+    #[texture(108)]
+    pub grass_normal: Handle<Image>,
+    #[texture(109)]
+    pub dirt_normal: Handle<Image>,
+    #[texture(110)]
+    pub rock_normal: Handle<Image>,
 }
 
 impl MaterialExtension for TerrainSplatExtension {
@@ -278,6 +335,117 @@ pub fn build_terrain_splat_map(terrain: &TerrainMap) -> Image {
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
     img.sampler = ImageSampler::linear();
+    img
+}
+
+/// Build a 512×512 linear water-depth & coastline proximity texture directly from `TerrainMap`
+/// so `shaders/water.wgsl` renders true turquoise shallows, lapping white surf foam, and
+/// glowing volcanic magma shorelines on EVERY preset, procedural map, and flooded nuke crater!
+///
+/// Channels:
+/// - `R`: normalized underwater depth (`0.0` = land/shoreline, `1.0` = deep ocean >= 22 m below water)
+/// - `G`: signed shoreline band (`0.5` = exact water level, `<0.5` = underwater, `>0.5` = land)
+/// - `B`: local seafloor slope (`0.0` = flat beach, `1.0` = steep cliff)
+/// - `A`: `255`
+pub fn build_water_depth_map(terrain: &TerrainMap) -> Image {
+    let size = 512usize;
+    let map_f = DEFAULT_MAP_SIZE_M as f32;
+    let mut rgba = vec![0u8; size * size * 4];
+
+    for tz in 0..size {
+        for tx in 0..size {
+            let wx = (tx as f32 + 0.5) / size as f32 * map_f;
+            let wz = (tz as f32 + 0.5) / size as f32 * map_f;
+            let elev = terrain.sample_height_f32(wx, wz);
+
+            let hl = terrain.sample_height_f32((wx - 16.0).max(0.0), wz);
+            let hr = terrain.sample_height_f32((wx + 16.0).min(map_f - 1.0), wz);
+            let hd = terrain.sample_height_f32(wx, (wz - 16.0).max(0.0));
+            let hu = terrain.sample_height_f32(wx, (wz + 16.0).min(map_f - 1.0));
+            let ny = Vec3::new(hl - hr, 32.0, hd - hu).normalize().y;
+
+            let depth_norm = ((WATER_LEVEL_M_F32 - elev) / 22.0).clamp(0.0, 1.0);
+            let shore_signed = ((elev - WATER_LEVEL_M_F32 + 12.0) / 24.0).clamp(0.0, 1.0);
+            let slope = ((1.0 - ny) * 2.5).clamp(0.0, 1.0);
+
+            let off = (tz * size + tx) * 4;
+            rgba[off] = (depth_norm * 255.0) as u8;
+            rgba[off + 1] = (shore_signed * 255.0) as u8;
+            rgba[off + 2] = (slope * 255.0) as u8;
+            rgba[off + 3] = 255;
+        }
+    }
+
+    let mut img = Image::new(
+        Extent3d {
+            width: size as u32,
+            height: size as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::ClampToEdge,
+        address_mode_v: ImageAddressMode::ClampToEdge,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    img
+}
+
+/// Derive a crisp seamless linear tangent-space Normal Map (`Rgba8Unorm`) via 3×3 Scharr
+/// gradient filtering over the micro-height channel (`.a`) of a terrain detail tile!
+pub fn build_terrain_detail_normal_map(detail: &Image, strength: f32) -> Image {
+    let w = detail.texture_descriptor.size.width as usize;
+    let h = detail.texture_descriptor.size.height as usize;
+    let src = &detail.data;
+    let mut out = vec![0u8; w * h * 4];
+
+    let sample_h = |x: usize, y: usize| -> f32 {
+        src[(y * w + x) * 4 + 3] as f32 / 255.0
+    };
+
+    for y in 0..h {
+        let ym = (y + h - 1) % h;
+        let yp = (y + 1) % h;
+        for x in 0..w {
+            let xm = (x + w - 1) % w;
+            let xp = (x + 1) % w;
+            let gx = (3.0 * sample_h(xp, ym) + 10.0 * sample_h(xp, y) + 3.0 * sample_h(xp, yp))
+                - (3.0 * sample_h(xm, ym) + 10.0 * sample_h(xm, y) + 3.0 * sample_h(xm, yp));
+            let gy = (3.0 * sample_h(xm, yp) + 10.0 * sample_h(x, yp) + 3.0 * sample_h(xp, yp))
+                - (3.0 * sample_h(xm, ym) + 10.0 * sample_h(x, ym) + 3.0 * sample_h(xp, ym));
+            let n = Vec3::new((-gx / 16.0) * strength, (-gy / 16.0) * strength, 1.0).normalize();
+            let off = (y * w + x) * 4;
+            out[off] = ((n.x * 0.5 + 0.5) * 255.0) as u8;
+            out[off + 1] = ((n.y * 0.5 + 0.5) * 255.0) as u8;
+            out[off + 2] = ((n.z * 0.5 + 0.5) * 255.0) as u8;
+            out[off + 3] = 255;
+        }
+    }
+
+    let mut img = Image::new(
+        Extent3d {
+            width: w as u32,
+            height: h as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        out,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        ..default()
+    });
     img
 }
 
