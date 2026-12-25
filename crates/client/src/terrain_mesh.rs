@@ -756,26 +756,35 @@ pub fn apply_biome_prop_materials(
     mat_tree: &Handle<StandardMaterial>,
     mat_rock: &Handle<StandardMaterial>,
 ) {
-    let (tree_col, rock_col, rock_emissive) = match biome {
-        BiomeTheme::Temperate => (Color::WHITE, Color::WHITE, LinearRgba::BLACK),
+    let (tree_col, tree_emissive, rock_col, rock_emissive) = match biome {
+        BiomeTheme::Temperate => (
+            Color::WHITE,
+            LinearRgba::BLACK,
+            Color::WHITE,
+            LinearRgba::BLACK,
+        ),
         BiomeTheme::Volcanic => (
-            Color::srgb(0.46, 0.34, 0.28),
+            Color::WHITE,
+            LinearRgba::rgb(0.08, 0.02, 0.005),
             Color::srgb(0.44, 0.39, 0.42),
             LinearRgba::rgb(0.11, 0.028, 0.006),
         ),
         BiomeTheme::Tundra => (
-            Color::srgb(0.76, 0.92, 1.00),
+            Color::WHITE,
+            LinearRgba::BLACK,
             Color::srgb(0.78, 0.88, 1.00),
             LinearRgba::BLACK,
         ),
         BiomeTheme::Desert => (
-            Color::srgb(0.84, 0.72, 0.40),
+            Color::WHITE,
+            LinearRgba::BLACK,
             Color::srgb(1.00, 0.66, 0.44),
             LinearRgba::BLACK,
         ),
     };
     if let Some(m) = materials.get_mut(mat_tree) {
         m.base_color = tree_col;
+        m.emissive = tree_emissive;
     }
     if let Some(m) = materials.get_mut(mat_rock) {
         m.base_color = rock_col;
@@ -790,6 +799,7 @@ pub fn spawn_environment_scenery(
     commands: &mut Commands,
     meshes: &mut Assets<Mesh>,
     terrain: &TerrainMap,
+    biome: BiomeTheme,
     mesh_tree: Handle<Mesh>,
     mesh_rock: Handle<Mesh>,
     mat_tree: Handle<StandardMaterial>,
@@ -886,7 +896,7 @@ pub fn spawn_environment_scenery(
                 let scale = (1.30 + next_f() * 1.15) * (1.20 - r_frac * 0.28);
                 let species_roll = next_f();
                 let shade = (grove_tint + (next_f() - 0.5) * 0.28).clamp(0.68, 1.30);
-                let is_hero = k == 0 && hero_sway_spawned < 36;
+                let is_hero = biome == BiomeTheme::Temperate && k == 0 && hero_sway_spawned < 36;
                 if is_hero {
                     hero_sway_spawned += 1;
                 }
@@ -915,12 +925,42 @@ pub fn spawn_environment_scenery(
                             },
                             MapSceneryEntity,
                         ));
-                    } else if r_frac > 0.78 && species_roll > 0.45 {
-                        quad_batches[qi].push_shrub(Vec3::new(px, py - 0.25, pz), rot_y, scale * 1.28, shade);
-                    } else if species_roll < 0.58 {
-                        quad_batches[qi].push_conifer(Vec3::new(px, py - 0.35, pz), rot_y, scale * 1.44, shade);
                     } else {
-                        quad_batches[qi].push_broadleaf(Vec3::new(px, py - 0.35, pz), rot_y, scale * 1.38, shade);
+                        let pos = Vec3::new(px, py - 0.32, pz);
+                        match biome {
+                            BiomeTheme::Temperate => {
+                                if r_frac > 0.78 && species_roll > 0.45 {
+                                    quad_batches[qi].push_shrub(pos, rot_y, scale * 1.28, shade);
+                                } else if species_roll < 0.58 {
+                                    quad_batches[qi].push_conifer(pos, rot_y, scale * 1.44, shade);
+                                } else {
+                                    quad_batches[qi].push_broadleaf(pos, rot_y, scale * 1.38, shade);
+                                }
+                            }
+                            BiomeTheme::Volcanic => {
+                                if r_frac > 0.74 && species_roll > 0.40 {
+                                    quad_batches[qi].push_volcanic_slag_shrub(pos, rot_y, scale * 1.22, shade);
+                                } else {
+                                    quad_batches[qi].push_charred_snag(pos, rot_y, scale * 1.38, shade);
+                                }
+                            }
+                            BiomeTheme::Tundra => {
+                                if r_frac > 0.78 && species_roll > 0.45 {
+                                    quad_batches[qi].push_snow_shrub(pos, rot_y, scale * 1.25, shade);
+                                } else {
+                                    quad_batches[qi].push_snow_conifer(pos, rot_y, scale * 1.46, shade);
+                                }
+                            }
+                            BiomeTheme::Desert => {
+                                if r_frac > 0.72 && species_roll > 0.45 {
+                                    quad_batches[qi].push_desert_scrub(pos, rot_y, scale * 1.20, shade);
+                                } else if species_roll < 0.55 {
+                                    quad_batches[qi].push_saguaro(pos, rot_y, scale * 1.42, shade);
+                                } else {
+                                    quad_batches[qi].push_desert_acacia(pos, rot_y, scale * 1.34, shade);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1077,6 +1117,65 @@ impl ForestMeshBatch {
         let base = [0.028 * shade, 0.082 * shade, 0.024 * shade, 1.0];
         let top = [0.085 * shade, 0.175 * shade, 0.048 * shade, 1.0];
         self.add_tapered_ring(pos, rot_y, Vec3::ZERO, 3.0 * s, 1.9 * s, 2.3 * s, 5, base, top);
+    }
+
+    // --- Volcanic Biome: Charred obsidian deadwood snags with glowing ember roots & basalt ash scrub ---
+    fn push_charred_snag(&mut self, pos: Vec3, rot_y: f32, s: f32, shade: f32) {
+        let ash = [0.055 * shade, 0.042 * shade, 0.038 * shade, 1.0];
+        let char_top = [0.095 * shade, 0.070 * shade, 0.060 * shade, 1.0];
+        let ember = [0.42 * shade, 0.11 * shade, 0.015 * shade, 1.0];
+        self.add_tapered_ring(pos, rot_y, Vec3::ZERO, 1.35 * s, 0.85 * s, 1.6 * s, 4, ember, ash);
+        self.add_tapered_ring(pos, rot_y, Vec3::new(0.0, 1.5 * s, 0.0), 0.90 * s, 0.32 * s, 8.2 * s, 4, ash, char_top);
+        self.add_tapered_ring(pos, rot_y, Vec3::new(1.1 * s, 5.0 * s, 0.2 * s), 0.48 * s, 0.16 * s, 3.2 * s, 4, ash, char_top);
+        self.add_tapered_ring(pos, rot_y, Vec3::new(-0.9 * s, 6.2 * s, -0.3 * s), 0.42 * s, 0.14 * s, 2.8 * s, 4, ash, char_top);
+    }
+
+    fn push_volcanic_slag_shrub(&mut self, pos: Vec3, rot_y: f32, s: f32, shade: f32) {
+        let base = [0.065 * shade, 0.045 * shade, 0.042 * shade, 1.0];
+        let rim = [0.24 * shade, 0.08 * shade, 0.025 * shade, 1.0];
+        self.add_tapered_ring(pos, rot_y, Vec3::ZERO, 2.7 * s, 1.5 * s, 2.1 * s, 5, rim, base);
+    }
+
+    // --- Arctic Tundra Biome: Frost-dusted snow-capped evergreen pines & pale snow mounds ---
+    fn push_snow_conifer(&mut self, pos: Vec3, rot_y: f32, s: f32, shade: f32) {
+        let trunk = [0.072 * shade, 0.052 * shade, 0.042 * shade, 1.0];
+        let pine_dark = [0.025 * shade, 0.068 * shade, 0.062 * shade, 1.0];
+        let pine_mid = [0.048 * shade, 0.115 * shade, 0.105 * shade, 1.0];
+        let snow = [0.58 * shade, 0.68 * shade, 0.78 * shade, 1.0];
+        let snow_hi = [0.76 * shade, 0.84 * shade, 0.92 * shade, 1.0];
+
+        self.add_tapered_ring(pos, rot_y, Vec3::ZERO, 1.05 * s, 0.50 * s, 3.8 * s, 4, trunk, trunk);
+        self.add_tapered_ring(pos, rot_y, Vec3::new(0.0, 2.4 * s, 0.0), 5.2 * s, 1.3 * s, 5.2 * s, 5, pine_dark, snow);
+        self.add_tapered_ring(pos, rot_y, Vec3::new(0.06 * s, 6.1 * s, -0.06 * s), 3.7 * s, 0.14 * s, 5.5 * s, 5, pine_mid, snow_hi);
+    }
+
+    fn push_snow_shrub(&mut self, pos: Vec3, rot_y: f32, s: f32, shade: f32) {
+        let base = [0.045 * shade, 0.095 * shade, 0.095 * shade, 1.0];
+        let snow = [0.64 * shade, 0.74 * shade, 0.84 * shade, 1.0];
+        self.add_tapered_ring(pos, rot_y, Vec3::ZERO, 2.8 * s, 1.9 * s, 2.2 * s, 5, base, snow);
+    }
+
+    // --- Desert Mesa Biome: Iconic Saguaro cacti, golden dry acacias & arid sagebrush ---
+    fn push_saguaro(&mut self, pos: Vec3, rot_y: f32, s: f32, shade: f32) {
+        let stem = [0.065 * shade, 0.145 * shade, 0.052 * shade, 1.0];
+        let tip = [0.115 * shade, 0.210 * shade, 0.072 * shade, 1.0];
+        self.add_tapered_ring(pos, rot_y, Vec3::ZERO, 1.15 * s, 0.95 * s, 9.2 * s, 5, stem, tip);
+        self.add_tapered_ring(pos, rot_y, Vec3::new(1.55 * s, 4.2 * s, 0.0), 0.72 * s, 0.58 * s, 3.8 * s, 4, stem, tip);
+        self.add_tapered_ring(pos, rot_y, Vec3::new(-1.45 * s, 5.0 * s, 0.2 * s), 0.68 * s, 0.54 * s, 3.2 * s, 4, stem, tip);
+    }
+
+    fn push_desert_acacia(&mut self, pos: Vec3, rot_y: f32, s: f32, shade: f32) {
+        let bark = [0.145 * shade, 0.095 * shade, 0.055 * shade, 1.0];
+        let olive = [0.165 * shade, 0.160 * shade, 0.055 * shade, 1.0];
+        let sun = [0.275 * shade, 0.240 * shade, 0.088 * shade, 1.0];
+        self.add_tapered_ring(pos, rot_y, Vec3::ZERO, 1.05 * s, 0.55 * s, 5.6 * s, 4, bark, bark);
+        self.add_tapered_ring(pos, rot_y, Vec3::new(0.0, 5.2 * s, 0.0), 5.8 * s, 6.2 * s, 1.45 * s, 6, olive, sun);
+    }
+
+    fn push_desert_scrub(&mut self, pos: Vec3, rot_y: f32, s: f32, shade: f32) {
+        let base = [0.135 * shade, 0.105 * shade, 0.048 * shade, 1.0];
+        let top = [0.245 * shade, 0.195 * shade, 0.085 * shade, 1.0];
+        self.add_tapered_ring(pos, rot_y, Vec3::ZERO, 2.8 * s, 1.6 * s, 1.9 * s, 5, base, top);
     }
 
     fn build(self) -> Option<Mesh> {

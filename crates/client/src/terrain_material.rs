@@ -19,11 +19,15 @@ pub const WATER_SHADER_HANDLE: Handle<Shader> =
 pub const UNIT_ARMOR_SHADER_HANDLE: Handle<Shader> =
     Handle::weak_from_u128(0x4b8f_19e2_c63a_4f01_9d42_7e1c_a508_33f7);
 
+pub const SHIELD_SHADER_HANDLE: Handle<Shader> =
+    Handle::weak_from_u128(0x6d3e_92a4_f581_4c7b_b21e_8f4c_22a9_77c1);
+
 pub type TerrainMaterial = ExtendedMaterial<StandardMaterial, TerrainSplatExtension>;
 pub type WaterMaterial = ExtendedMaterial<StandardMaterial, WaterExtension>;
 pub type UnitArmorMaterial = ExtendedMaterial<StandardMaterial, UnitArmorExtension>;
+pub type ShieldMaterial = ExtendedMaterial<StandardMaterial, ShieldExtension>;
 
-/// Registers the embedded WGSL terrain height-splat, animated water, and HDR unit armor shaders.
+/// Registers the embedded WGSL terrain height-splat, animated water, HDR unit armor & hex shield shaders.
 pub struct TerrainSplatPlugin;
 
 impl Plugin for TerrainSplatPlugin {
@@ -46,10 +50,17 @@ impl Plugin for TerrainSplatPlugin {
             "shaders/unit_armor.wgsl",
             Shader::from_wgsl
         );
+        load_internal_asset!(
+            app,
+            SHIELD_SHADER_HANDLE,
+            "shaders/shield.wgsl",
+            Shader::from_wgsl
+        );
         app.add_plugins((
             MaterialPlugin::<TerrainMaterial>::default(),
             MaterialPlugin::<WaterMaterial>::default(),
             MaterialPlugin::<UnitArmorMaterial>::default(),
+            MaterialPlugin::<ShieldMaterial>::default(),
         ));
     }
 }
@@ -101,6 +112,24 @@ mod biome_uniforms {
     impl Default for UnitArmorParams {
         fn default() -> Self {
             Self::from_faction(Faction::Uef)
+        }
+    }
+
+    /// Per-shield hexagonal Fresnel energy dome uniforms for `shaders/shield.wgsl`.
+    #[derive(ShaderType, Reflect, Debug, Clone, Copy)]
+    pub struct ShieldParams {
+        /// xyz = linear RGB tint, w = base opacity multiplier
+        pub color_and_alpha: Vec4,
+        /// x = hp_frac (0..1), y = hit_pulse (0..1), z = phase, w = radius_scale
+        pub state_and_hit: Vec4,
+    }
+
+    impl Default for ShieldParams {
+        fn default() -> Self {
+            Self {
+                color_and_alpha: Vec4::new(0.18, 0.78, 1.0, 1.0),
+                state_and_hit: Vec4::new(1.0, 0.0, 0.0, 1.0),
+            }
         }
     }
 
@@ -205,7 +234,20 @@ mod biome_uniforms {
     }
 }
 
-pub use biome_uniforms::{TerrainBiomeParams, UnitArmorParams, WaterBiomeParams};
+pub use biome_uniforms::{ShieldParams, TerrainBiomeParams, UnitArmorParams, WaterBiomeParams};
+
+/// Hexagonal Fresnel energy shield shader extension driven by `globals.time` in `shaders/shield.wgsl`.
+#[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
+pub struct ShieldExtension {
+    #[uniform(100)]
+    pub params: ShieldParams,
+}
+
+impl MaterialExtension for ShieldExtension {
+    fn fragment_shader() -> ShaderRef {
+        SHIELD_SHADER_HANDLE.into()
+    }
+}
 
 /// Animated height-aware reflective water/lava/ice surface extension driven by `globals.time` in `shaders/water.wgsl`.
 #[derive(Asset, AsBindGroup, Reflect, Debug, Clone, Default)]
@@ -269,8 +311,9 @@ impl MaterialExtension for TerrainSplatExtension {
     }
 }
 
-/// Build the 512×512 normalized RGBA biome splatmap (`R=Grass`, `G=Dirt/Road`, `B=Cliff`, `A=Concrete`).
-pub fn build_terrain_splat_map(terrain: &TerrainMap) -> Image {
+/// Build the 512×512 normalized RGBA biome splatmap (`R=Grass`, `G=Dirt/Road`, `B=Cliff`, `A=Concrete`)
+/// and return `(gpu_image, raw_cpu_buffer)` so live concrete base aprons can be stamped under structures.
+pub fn build_terrain_splat_map(terrain: &TerrainMap) -> (Image, Vec<u8>) {
     let size = 512usize;
     let map_f = DEFAULT_MAP_SIZE_M as f32;
     let half = map_f * 0.5;
@@ -330,12 +373,59 @@ pub fn build_terrain_splat_map(terrain: &TerrainMap) -> Image {
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        rgba,
+        rgba.clone(),
         TextureFormat::Rgba8Unorm,
         RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
     );
     img.sampler = ImageSampler::linear();
-    img
+    (img, rgba)
+}
+
+/// Stamp a soft-beveled industrial **Concrete Base Apron** directly into the 512×512 splatmap's
+/// Alpha channel (`A=Concrete`) beneath a completed building so bases feel grounded in the terrain!
+pub fn stamp_concrete_apron(splat_rgba: &mut [u8], wx: f32, wz: f32, radius_m: f32) {
+    let size = 512usize;
+    let map_f = DEFAULT_MAP_SIZE_M as f32;
+    let scale = size as f32 / map_f;
+    let cx = wx * scale;
+    let cz = wz * scale;
+    let r_px = (radius_m * scale * 1.18).max(1.5);
+    let r_pad = r_px.ceil() as i32 + 1;
+
+    let min_x = (cx.floor() as i32 - r_pad).max(0) as usize;
+    let max_x = (cx.ceil() as i32 + r_pad).min(size as i32 - 1) as usize;
+    let min_z = (cz.floor() as i32 - r_pad).max(0) as usize;
+    let max_z = (cz.ceil() as i32 + r_pad).min(size as i32 - 1) as usize;
+
+    for tz in min_z..=max_z {
+        for tx in min_x..=max_x {
+            let dx = (tx as f32 + 0.5 - cx).abs();
+            let dz = (tz as f32 + 0.5 - cz).abs();
+            // Rounded chamfered square apron matching SupCom base foundations!
+            let sq = dx.max(dz);
+            let diag = (dx + dz) * 0.7071;
+            let d = sq.max(diag * 0.90) / r_px;
+            if d >= 1.12 {
+                continue;
+            }
+            let mask = (1.0 - ((d - 0.62) / 0.50).clamp(0.0, 1.0)).powi(2);
+            let target_a = (mask * 225.0) as u8;
+            let off = (tz * size + tx) * 4;
+            if target_a > splat_rgba[off + 3] {
+                let keep = (255u16 - target_a as u16) as u32;
+                let old_sum = (splat_rgba[off] as u32
+                    + splat_rgba[off + 1] as u32
+                    + splat_rgba[off + 2] as u32)
+                    .max(1);
+                splat_rgba[off] = ((splat_rgba[off] as u32 * keep) / old_sum).min(255) as u8;
+                splat_rgba[off + 1] =
+                    ((splat_rgba[off + 1] as u32 * keep) / old_sum).min(255) as u8;
+                splat_rgba[off + 2] =
+                    ((splat_rgba[off + 2] as u32 * keep) / old_sum).min(255) as u8;
+                splat_rgba[off + 3] = target_a;
+            }
+        }
+    }
 }
 
 /// Build a 512×512 linear water-depth & coastline proximity texture directly from `TerrainMap`

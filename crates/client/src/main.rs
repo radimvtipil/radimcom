@@ -139,7 +139,9 @@ fn main() {
         .and_then(|w| w[1].parse::<f32>().ok())
         .map(f32::to_radians);
     let uncapped = args.iter().any(|a| a == "--uncapped");
-    let graphics_quality = if args.iter().any(|a| a == "--perf" || a == "--performance") {
+    let graphics_quality = if args.iter().any(|a| a == "--ultra") {
+        GraphicsQuality::Ultra
+    } else if args.iter().any(|a| a == "--perf" || a == "--performance") {
         GraphicsQuality::Performance
     } else {
         GraphicsQuality::High

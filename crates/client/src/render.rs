@@ -12,18 +12,19 @@ use crate::pause_menu::PauseMenuState;
 use crate::selection::{CommandMode, SelectionState};
 use crate::terrain_material::{
     build_seamless_detail_textures, build_sky_ibl_cubemaps, build_terrain_detail_normal_map,
-    build_terrain_splat_map, build_water_depth_map, TerrainBiomeParams, TerrainMaterial,
-    TerrainSplatExtension, UnitArmorExtension, UnitArmorMaterial, UnitArmorParams,
-    WaterBiomeParams, WaterMaterial,
+    build_terrain_splat_map, build_water_depth_map, stamp_concrete_apron, ShieldExtension,
+    ShieldMaterial, ShieldParams, TerrainBiomeParams, TerrainMaterial, TerrainSplatExtension,
+    UnitArmorExtension, UnitArmorMaterial, UnitArmorParams, WaterBiomeParams, WaterMaterial,
 };
 use crate::terrain_mesh::{
     apply_biome_prop_materials, build_terrain_base_albedo, build_terrain_mesh,
     build_terrain_normal_map, composite_terrain_with_fog, deform_terrain_crater,
     restore_terrain_mesh, spawn_deposit_meshes, spawn_environment_scenery, spawn_sky_and_horizon,
-    stamp_scorch_crater, MapSceneryEntity, TERRAIN_TEX_SIZE, WATER_LEVEL_M,
+    stamp_scorch_crater, MapSceneryEntity, WindSwayTree, TERRAIN_TEX_SIZE, WATER_LEVEL_M,
 };
 use crate::vfx::{
-    spawn_3d_flash, spawn_artillery_smoke_wisp, spawn_dust_puff, spawn_strategic_nuke_detonation,
+    spawn_3d_flash, spawn_artillery_smoke_wisp, spawn_damaged_unit_smoke, spawn_dust_puff,
+    spawn_jet_afterburner_puff, spawn_naval_bow_wake, spawn_strategic_nuke_detonation,
     spawn_water_splash, spawn_wreck_smoke_puff, ExplosionFlash, ExplosionLight, VfxAssets,
 };
 use crate::weather::{LightingPreset, PrimarySunLight, RimFillLight, WeatherState};
@@ -138,6 +139,10 @@ pub struct FogOfWarTexture {
     /// 512×512 procedural terrain albedo + persistent explosion scorch craters.
     pub base_albedo: Vec<[u8; 3]>,
     pub clean_albedo: Vec<[u8; 3]>,
+    pub splat_data: Vec<u8>,
+    pub splat_dirty: bool,
+    pub last_splat_upload_secs: f32,
+    pub stamped_aprons: HashSet<EntityId>,
     pub craters_dirty: bool,
     pub water_depth_dirty: bool,
     pub last_tick: u64,
@@ -882,6 +887,8 @@ pub struct UnitAssetCache {
     pub leg_index: HashMap<EntityId, Vec<Entity>>,
     pub icon_index: HashMap<EntityId, Entity>,
     pub shield_dome_index: HashMap<EntityId, Entity>,
+    pub shield_last_hp: HashMap<EntityId, f32>,
+    pub shield_hit_pulse: HashMap<EntityId, f32>,
     pub turret_recoil: HashMap<EntityId, f32>,
     pub prop_index: HashMap<u32, Entity>,
     pub proj_index: HashMap<u32, Entity>,
@@ -893,7 +900,7 @@ pub struct UnitAssetCache {
     pub mat_ghost_valid: Handle<StandardMaterial>,
     pub mat_ghost_invalid: Handle<StandardMaterial>,
     pub mesh_shield_dome: Handle<Mesh>,
-    pub mat_shield_dome: Vec<Handle<StandardMaterial>>,
+    pub mat_shield_dome: HashMap<EntityId, Handle<ShieldMaterial>>,
     pub mat_tree: Handle<StandardMaterial>,
     pub mat_rock: Handle<StandardMaterial>,
     pub mesh_rock: Handle<Mesh>,
@@ -1053,7 +1060,8 @@ pub fn setup_scene(
     );
     let fog_handle = images.add(fog_img);
     let terrain_normal_handle = images.add(build_terrain_normal_map(&runner.world.terrain));
-    let splat_handle = images.add(build_terrain_splat_map(&runner.world.terrain));
+    let (splat_img, splat_data) = build_terrain_splat_map(&runner.world.terrain);
+    let splat_handle = images.add(splat_img);
     let (grass_img, dirt_img, rock_img, concrete_img) = build_seamless_detail_textures();
     let grass_norm_handle = images.add(build_terrain_detail_normal_map(&grass_img, 1.95));
     let dirt_norm_handle = images.add(build_terrain_detail_normal_map(&dirt_img, 2.35));
@@ -1106,6 +1114,10 @@ pub fn setup_scene(
         terrain_mesh: terrain_mesh_handle.clone(),
         base_albedo,
         clean_albedo,
+        splat_data,
+        splat_dirty: false,
+        last_splat_upload_secs: -10.0,
+        stamped_aprons: HashSet::new(),
         craters_dirty: false,
         water_depth_dirty: false,
         last_tick: u64::MAX,
@@ -1249,11 +1261,12 @@ pub fn setup_scene(
     });
     apply_biome_prop_materials(runner.biome, &mut materials, &mat_tree_h, &mat_rock_h);
 
-    // Scatter dense cosmetic pine/broadleaf groves & cliff boulders themed to the active biome!
+    // Scatter dense biome-matched forest groves & cliff boulders themed to the active biome!
     spawn_environment_scenery(
         &mut commands,
         &mut meshes,
         &runner.world.terrain,
+        runner.biome,
         mesh_tree_h.clone(),
         mesh_rock_h.clone(),
         mat_tree_h.clone(),
@@ -1285,30 +1298,7 @@ pub fn setup_scene(
         ..default()
     });
 
-    let mesh_shield_dome = meshes.add(Sphere::new(1.0).mesh().ico(3).unwrap());
-    let shield_tints: [(f32, f32, f32); MAX_PLAYERS] = [
-        (0.18, 0.78, 1.00), // Blue: Electric Cyan
-        (1.00, 0.36, 0.30), // Red: Crimson Plasma
-        (0.22, 0.96, 0.56), // Emerald: Mint Barrier
-        (1.00, 0.80, 0.24), // Gold: Solar Barrier
-        (0.76, 0.42, 1.00), // Violet: Amethyst Barrier
-        (1.00, 0.56, 0.22), // Orange: Amber Barrier
-        (0.20, 0.94, 0.96), // Teal: Ice Barrier
-        (1.00, 0.40, 0.76), // Pink: Rose Barrier
-    ];
-    let mat_shield_dome: Vec<Handle<StandardMaterial>> = shield_tints
-        .iter()
-        .map(|&(r, g, b)| {
-            materials.add(StandardMaterial {
-                base_color: Color::srgba(r, g, b, 0.14),
-                emissive: LinearRgba::new(r * 0.42, g * 0.42, b * 0.42, 1.0),
-                alpha_mode: AlphaMode::Blend,
-                unlit: true,
-                cull_mode: None,
-                ..default()
-            })
-        })
-        .collect();
+    let mesh_shield_dome = meshes.add(Sphere::new(1.0).mesh().ico(4).unwrap());
 
     let cache = UnitAssetCache {
         unit_index: HashMap::new(),
@@ -1317,6 +1307,8 @@ pub fn setup_scene(
         leg_index: HashMap::new(),
         icon_index: HashMap::new(),
         shield_dome_index: HashMap::new(),
+        shield_last_hp: HashMap::new(),
+        shield_hit_pulse: HashMap::new(),
         turret_recoil: HashMap::new(),
         prop_index: HashMap::new(),
         proj_index: HashMap::new(),
@@ -1328,7 +1320,7 @@ pub fn setup_scene(
         mat_ghost_valid,
         mat_ghost_invalid,
         mesh_shield_dome,
-        mat_shield_dome,
+        mat_shield_dome: HashMap::new(),
         mat_tree: mat_tree_h,
         mat_rock: mat_rock_h,
         mesh_rock: mesh_rock_h,
@@ -1459,6 +1451,7 @@ pub fn step_simulation(
     mut cam_q: Query<&mut StrategicCamera>,
     flash_q: Query<&ExplosionFlash>,
     light_q: Query<&ExplosionLight>,
+    sway_tree_q: Query<(Entity, &Transform), With<WindSwayTree>>,
 ) {
     if lobby.in_lobby || pause.open {
         return;
@@ -1542,10 +1535,18 @@ pub fn step_simulation(
             .get_single()
             .map(|c| (c.focus, c.distance))
             .unwrap_or((Vec2::splat(DEFAULT_MAP_SIZE_M as f32 * 0.5), 1000.0));
-        // In Performance mode, tighten explosion billboard & dynamic PointLight caps to eliminate overdraw spikes!
-        let perf_mode = lobby.graphics_quality == GraphicsQuality::Performance;
-        let mut active_flashes = flash_q.iter().count() + if perf_mode { 140 } else { 0 };
-        let mut active_lights = light_q.iter().count() + if perf_mode { 5 } else { 0 };
+        // Scale VFX particle & PointLight budgets cleanly across Performance / High / Ultra!
+        let (flash_offset, light_offset) = match lobby.graphics_quality {
+            GraphicsQuality::Performance => (140, 5),
+            GraphicsQuality::High | GraphicsQuality::Ultra => (0, 0),
+        };
+        let mut active_flashes = flash_q.iter().count() + flash_offset;
+        let mut active_lights = light_q.iter().count() + light_offset;
+        let vfx_mult: usize = if lobby.graphics_quality == GraphicsQuality::Ultra {
+            2
+        } else {
+            1
+        };
         let fog_on = runner.fog_enabled;
         let is_spectator = runner.spectator;
         let is_replay = runner.is_replay_mode();
@@ -1918,7 +1919,19 @@ pub fn step_simulation(
                 spawn_strategic_nuke_detonation(&mut commands, &vfx, pos, ev.radius);
                 // Strategic nuclear thunder is heard map-wide!
                 audio.play_ui(SfxKind::StrategicNukeBlast, 1.0);
-            } else {
+            }
+            // Flatten & clear foreground swaying trees caught inside nuclear / heavy blast radii!
+            if is_strat_nuke || ev.is_acu_nuke || ev.radius >= 24.0 {
+                let clear_r_sq = (ev.radius * 0.92).powi(2);
+                for (t_ent, t_tf) in sway_tree_q.iter() {
+                    let dx = t_tf.translation.x - pos.x;
+                    let dz = t_tf.translation.z - pos.z;
+                    if dx * dx + dz * dz <= clear_r_sq {
+                        commands.entity(t_ent).despawn_recursive();
+                    }
+                }
+            }
+            if !is_strat_nuke {
                 spawn_3d_flash(
                     &mut commands,
                     &vfx,
@@ -2020,23 +2033,105 @@ pub fn step_simulation(
             }
         }
 
-        // Emit crisp pale jet contrails behind flying aircraft at tactical zoom!
+        // Emit crisp pale jet contrails & faction-colored afterburners behind flying aircraft!
         if cam_dist < StrategicCamera::ICON_LOD_DISTANCE && world.tick % 2 == 0 {
             let mut contrails = 0usize;
             for u in snapshot.iter() {
-                if contrails >= 10 {
+                if contrails >= 10 * vfx_mult {
                     break;
                 }
-                if u.kind.is_air() && (!fog_on || world.are_allies(0, u.team) || u.intel == IntelState::Visible) {
+                if u.kind.is_air() && (!fog_on || world.are_allies(viewer, u.team) || u.intel == IntelState::Visible) {
                     let d_cam = Vec2::new(u.pos[0] - cam_focus.x, u.pos[2] - cam_focus.y).length();
-                    if d_cam < 1300.0 {
+                    if d_cam < 1350.0 {
                         let tail = Vec3::new(
                             u.pos[0] - u.facing[0] * 4.5,
                             u.pos[1],
                             u.pos[2] - u.facing[1] * 4.5,
                         );
                         spawn_artillery_smoke_wisp(&mut commands, &vfx, &mut active_flashes, tail);
+                        if d_cam < 950.0 {
+                            spawn_jet_afterburner_puff(
+                                &mut commands,
+                                &vfx,
+                                &mut active_flashes,
+                                tail,
+                                u.faction,
+                            );
+                        }
                         contrails += 1;
+                    }
+                }
+            }
+        }
+
+        // Emit crisp twin-flank white-water bow wakes behind moving naval warships!
+        if cam_dist < StrategicCamera::ICON_LOD_DISTANCE && world.tick % 3 == 0 {
+            let mut wakes = 0usize;
+            for u in snapshot.iter() {
+                if wakes >= 8 * vfx_mult {
+                    break;
+                }
+                if u.kind.is_naval() && u.kind != UnitKind::Submarine {
+                    let moved_sq = (u.pos[0] - u.prev_pos[0]).powi(2) + (u.pos[2] - u.prev_pos[2]).powi(2);
+                    if moved_sq > 0.20
+                        && (!fog_on || world.are_allies(viewer, u.team) || u.intel == IntelState::Visible)
+                    {
+                        let d_cam = Vec2::new(u.pos[0] - cam_focus.x, u.pos[2] - cam_focus.y).length();
+                        if d_cam < 1250.0 {
+                            let facing = Vec2::new(u.facing[0], u.facing[1]);
+                            let bow = Vec3::new(
+                                u.pos[0] + facing.x * (u.radius * 0.65),
+                                WATER_LEVEL_M,
+                                u.pos[2] + facing.y * (u.radius * 0.65),
+                            );
+                            spawn_naval_bow_wake(
+                                &mut commands,
+                                &vfx,
+                                &mut active_flashes,
+                                bow,
+                                facing,
+                                (u.radius * 0.42).clamp(3.0, 12.0),
+                            );
+                            if active_ripples.len() < 96 {
+                                active_ripples.push(ActiveWaterRipple {
+                                    pos_xz: Vec2::new(bow.x, bow.z),
+                                    max_radius: (u.radius * 2.2).clamp(14.0, 42.0),
+                                    age: 0.0,
+                                    lifetime: 1.45,
+                                });
+                            }
+                            wakes += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Emit rising dark smoke plumes & glowing embers from heavily damaged T4 Experimentals, ACUs & Battleships (<55% HP)!
+        if cam_dist < StrategicCamera::ICON_LOD_DISTANCE && world.tick % 4 == 0 {
+            let mut dmg_smoke = 0usize;
+            for u in snapshot.iter() {
+                if dmg_smoke >= 6 * vfx_mult {
+                    break;
+                }
+                let is_heavy = u.kind.is_experimental()
+                    || matches!(u.kind, UnitKind::Acu | UnitKind::Sacu | UnitKind::Battleship | UnitKind::Cruiser);
+                if is_heavy
+                    && u.build_progress >= 0.999
+                    && u.max_hp > 1.0
+                    && u.hp / u.max_hp < 0.55
+                    && (!fog_on || world.are_allies(viewer, u.team) || u.intel == IntelState::Visible)
+                {
+                    let d_cam = Vec2::new(u.pos[0] - cam_focus.x, u.pos[2] - cam_focus.y).length();
+                    if d_cam < 1300.0 {
+                        let s = if u.kind.is_experimental() { 5.4 } else { 3.4 };
+                        let p = Vec3::new(
+                            u.pos[0],
+                            u.pos[1] + unit_mesh_height(u.kind) * 0.55,
+                            u.pos[2],
+                        );
+                        spawn_damaged_unit_smoke(&mut commands, &vfx, &mut active_flashes, p, s);
+                        dmg_smoke += 1;
                     }
                 }
             }
@@ -2186,7 +2281,11 @@ pub fn rebuild_map_visuals_if_needed(
         *norm_img = build_terrain_normal_map(terrain);
     }
     if let Some(splat_img) = images.get_mut(&fog_tex.splat_map) {
-        *splat_img = build_terrain_splat_map(terrain);
+        let (img, data) = build_terrain_splat_map(terrain);
+        *splat_img = img;
+        fog_tex.splat_data = data;
+        fog_tex.splat_dirty = false;
+        fog_tex.stamped_aprons.clear();
     }
     if let Some(depth_img) = images.get_mut(&fog_tex.water_depth_map) {
         *depth_img = build_water_depth_map(terrain);
@@ -2210,6 +2309,7 @@ pub fn rebuild_map_visuals_if_needed(
         &mut commands,
         &mut meshes,
         terrain,
+        biome,
         cache.mesh_tree.clone(),
         cache.mesh_rock.clone(),
         cache.mat_tree.clone(),
@@ -2233,6 +2333,7 @@ pub fn sync_unit_visuals(
     mut images: ResMut<Assets<Image>>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut terrain_materials: ResMut<Assets<TerrainMaterial>>,
+    mut shield_materials: ResMut<Assets<ShieldMaterial>>,
     cam_q: Query<(&StrategicCamera, &GlobalTransform)>,
     mut queries: ParamSet<(
         Query<(&mut Transform, &mut Visibility), With<UnitVisual>>,
@@ -2287,6 +2388,9 @@ pub fn sync_unit_visuals(
         for (_, ent) in cache.shield_dome_index.drain() {
             commands.entity(ent).despawn();
         }
+        cache.shield_last_hp.clear();
+        cache.shield_hit_pulse.clear();
+        cache.mat_shield_dome.clear();
         for (_, ent) in cache.prop_index.drain() {
             commands.entity(ent).despawn();
         }
@@ -2301,6 +2405,13 @@ pub fn sync_unit_visuals(
         ft.last_tex_upload_secs = -10.0;
         ft.last_mesh_deform_secs = -10.0;
         ft.pending_mesh_craters.clear();
+        if let Some(splat_img) = images.get_mut(&ft.splat_map) {
+            let (img, data) = build_terrain_splat_map(&runner.world.terrain);
+            *splat_img = img;
+            ft.splat_data = data;
+            ft.splat_dirty = false;
+            ft.stamped_aprons.clear();
+        }
         if let Some(t_mesh) = meshes.get_mut(&ft.terrain_mesh) {
             restore_terrain_mesh(t_mesh, &runner.world.terrain);
         }
@@ -2363,6 +2474,9 @@ pub fn sync_unit_visuals(
         if let Some(s_ent) = cache.shield_dome_index.remove(&id) {
             commands.entity(s_ent).despawn();
         }
+        cache.shield_last_hp.remove(&id);
+        cache.shield_hit_pulse.remove(&id);
+        cache.mat_shield_dome.remove(&id);
     }
 
     let terrain = &runner.world.terrain;
@@ -2826,11 +2940,73 @@ pub fn sync_unit_visuals(
             cache.icon_index.insert(u.id, i_ent);
         }
 
-        // Sync iconic translucent 3D geodesic Energy Shield Dome for active T2 Shield Generators!
+        // Stamp grounded industrial Concrete Base Aprons directly into the splatmap under completed structures!
+        if u.kind.blueprint().is_structure
+            && u.build_progress >= 0.999
+            && u.kind != UnitKind::Wall
+            && !fog_tex.stamped_aprons.contains(&u.id)
+        {
+            fog_tex.stamped_aprons.insert(u.id);
+            stamp_concrete_apron(
+                &mut fog_tex.splat_data,
+                u.pos[0],
+                u.pos[2],
+                u.radius.max(10.0),
+            );
+            fog_tex.splat_dirty = true;
+        }
+
+        // Sync iconic translucent 3D hexagonal Fresnel Energy Shield Dome with live impact ripple waves!
         if u.shield_max_hp > 0.0 {
+            const SHIELD_TINTS: [(f32, f32, f32); MAX_PLAYERS] = [
+                (0.18, 0.78, 1.00), // Blue: Electric Cyan
+                (1.00, 0.36, 0.30), // Red: Crimson Plasma
+                (0.22, 0.96, 0.56), // Emerald: Mint Barrier
+                (1.00, 0.80, 0.24), // Gold: Solar Barrier
+                (0.76, 0.42, 1.00), // Violet: Amethyst Barrier
+                (1.00, 0.56, 0.22), // Orange: Amber Barrier
+                (0.20, 0.94, 0.96), // Teal: Ice Barrier
+                (1.00, 0.40, 0.76), // Pink: Rose Barrier
+            ];
             let show_dome = show_mesh && u.shield_active && u.shield_radius > 1.0;
+            let hp_frac = (u.shield_hp / u.shield_max_hp).clamp(0.0, 1.0);
+            let prev_hp = cache.shield_last_hp.insert(u.id, u.shield_hp).unwrap_or(u.shield_hp);
+            let pulse_entry = cache.shield_hit_pulse.entry(u.id).or_insert(0.0);
+            if u.shield_hp + 1.0 < prev_hp {
+                *pulse_entry = 1.0;
+            } else {
+                *pulse_entry = (*pulse_entry - dt * 2.6).max(0.0);
+            }
+            let hit_pulse = *pulse_entry;
+            let (r, g, b) = SHIELD_TINTS[(u.team as usize).min(MAX_PLAYERS - 1)];
+            let mat_handle = if let Some(h) = cache.mat_shield_dome.get(&u.id).cloned() {
+                if let Some(smat) = shield_materials.get_mut(&h) {
+                    smat.extension.params.state_and_hit =
+                        Vec4::new(hp_frac, hit_pulse, u.id as f32 * 1.37, 1.0);
+                }
+                h
+            } else {
+                let h = shield_materials.add(ExtendedMaterial {
+                    base: StandardMaterial {
+                        base_color: Color::WHITE,
+                        alpha_mode: AlphaMode::Blend,
+                        unlit: true,
+                        cull_mode: None,
+                        ..default()
+                    },
+                    extension: ShieldExtension {
+                        params: ShieldParams {
+                            color_and_alpha: Vec4::new(r, g, b, 1.0),
+                            state_and_hit: Vec4::new(hp_frac, hit_pulse, u.id as f32 * 1.37, 1.0),
+                        },
+                    },
+                });
+                cache.mat_shield_dome.insert(u.id, h.clone());
+                h
+            };
+
             let dome_tf = Transform::from_translation(Vec3::new(x, y_base + 4.0, z))
-                .with_rotation(Quat::from_rotation_y(time.elapsed_secs() * 0.14 + u.id as f32))
+                .with_rotation(Quat::from_rotation_y(time.elapsed_secs() * 0.12 + u.id as f32))
                 .with_scale(Vec3::new(u.shield_radius, u.shield_radius * 0.74, u.shield_radius));
             if let Some(&s_ent) = cache.shield_dome_index.get(&u.id) {
                 if let Ok((mut tf, mut vis)) = queries.p6().get_mut(s_ent) {
@@ -2842,11 +3018,10 @@ pub fn sync_unit_visuals(
                     }
                 }
             } else {
-                let s_mat = cache.mat_shield_dome[(u.team as usize).min(MAX_PLAYERS - 1)].clone();
                 let s_ent = commands
                     .spawn((
                         Mesh3d(cache.mesh_shield_dome.clone()),
-                        MeshMaterial3d(s_mat),
+                        MeshMaterial3d(mat_handle),
                         dome_tf,
                         if show_dome {
                             Visibility::Visible
@@ -2859,6 +3034,16 @@ pub fn sync_unit_visuals(
                     .id();
                 cache.shield_dome_index.insert(u.id, s_ent);
             }
+        }
+    }
+
+    // Flush batched Concrete Base Apron splatmap updates at most once every 0.8 s!
+    let now_s = time.elapsed_secs();
+    if fog_tex.splat_dirty && now_s - fog_tex.last_splat_upload_secs >= 0.8 {
+        fog_tex.splat_dirty = false;
+        fog_tex.last_splat_upload_secs = now_s;
+        if let Some(splat_img) = images.get_mut(&fog_tex.splat_map) {
+            splat_img.data.copy_from_slice(&fog_tex.splat_data);
         }
     }
 

@@ -1059,6 +1059,130 @@ pub fn spawn_wreck_smoke_puff(
     ));
 }
 
+/// Spawn a rising dark smoke + glowing spark plume from a heavily damaged T4 Experimental, ACU, or Battleship!
+pub fn spawn_damaged_unit_smoke(
+    commands: &mut Commands,
+    assets: &VfxAssets,
+    active_count: &mut usize,
+    pos: Vec3,
+    scale: f32,
+) {
+    if *active_count >= MAX_BILLBOARDS {
+        return;
+    }
+    *active_count += 1;
+    commands.spawn((
+        Mesh3d(assets.quad_mesh.clone()),
+        MeshMaterial3d(assets.mat_smoke_dark.clone()),
+        Transform::from_translation(pos).with_scale(Vec3::splat(scale)),
+        NotShadowCaster,
+        ExplosionFlash {
+            age: 0.0,
+            lifetime: 2.0,
+            start_scale: scale * 0.85,
+            end_scale: scale * 3.1,
+            velocity: Vec3::new(2.2, 7.6, -1.4),
+            gravity: 0.0,
+            is_billboard: true,
+            roll: pos.x * 0.21 + pos.z * 0.17,
+            spin: 0.55,
+        },
+    ));
+    if *active_count < MAX_BILLBOARDS {
+        *active_count += 1;
+        commands.spawn((
+            Mesh3d(assets.quad_mesh.clone()),
+            MeshMaterial3d(assets.mat_blast_orange.clone()),
+            Transform::from_translation(pos + Vec3::Y * 0.6).with_scale(Vec3::splat(scale * 0.55)),
+            NotShadowCaster,
+            ExplosionFlash {
+                age: 0.0,
+                lifetime: 0.42,
+                start_scale: scale * 0.52,
+                end_scale: scale * 0.15,
+                velocity: Vec3::new(0.8, 4.2, 0.4),
+                gravity: 0.0,
+                is_billboard: true,
+                roll: pos.z * 0.31,
+                spin: 1.6,
+            },
+        ));
+    }
+}
+
+/// Spawn a crisp faction-colored jet afterburner glow behind flying aircraft!
+pub fn spawn_jet_afterburner_puff(
+    commands: &mut Commands,
+    assets: &VfxAssets,
+    active_count: &mut usize,
+    pos: Vec3,
+    faction: sim_core::Faction,
+) {
+    if *active_count >= MAX_BILLBOARDS {
+        return;
+    }
+    *active_count += 1;
+    let mat = match faction {
+        sim_core::Faction::Uef => assets.mat_blast_cyan.clone(),
+        sim_core::Faction::Cybran => assets.mat_blast_crimson.clone(),
+        sim_core::Faction::Aeon => assets.mat_blast_emerald.clone(),
+        sim_core::Faction::Seraphim => assets.mat_blast_gold.clone(),
+    };
+    commands.spawn((
+        Mesh3d(assets.quad_mesh.clone()),
+        MeshMaterial3d(mat),
+        Transform::from_translation(pos).with_scale(Vec3::splat(1.25)),
+        NotShadowCaster,
+        ExplosionFlash {
+            age: 0.0,
+            lifetime: 0.22,
+            start_scale: 1.25,
+            end_scale: 0.28,
+            velocity: Vec3::ZERO,
+            gravity: 0.0,
+            is_billboard: true,
+            roll: pos.x * 0.19,
+            spin: 0.0,
+        },
+    ));
+}
+
+/// Spawn a twin-flank white-water bow wake behind a moving naval warship!
+pub fn spawn_naval_bow_wake(
+    commands: &mut Commands,
+    assets: &VfxAssets,
+    active_count: &mut usize,
+    pos: Vec3,
+    facing: Vec2,
+    width: f32,
+) {
+    let side = Vec2::new(-facing.y, facing.x);
+    for sign in [-1.0f32, 1.0] {
+        if *active_count >= MAX_BILLBOARDS {
+            return;
+        }
+        *active_count += 1;
+        let wp = pos + Vec3::new(side.x * width * sign, 0.2, side.y * width * sign);
+        commands.spawn((
+            Mesh3d(assets.quad_mesh.clone()),
+            MeshMaterial3d(assets.mat_water_spray.clone()),
+            Transform::from_translation(wp).with_scale(Vec3::splat(1.9)),
+            NotShadowCaster,
+            ExplosionFlash {
+                age: 0.0,
+                lifetime: 0.85,
+                start_scale: 1.8,
+                end_scale: 5.4,
+                velocity: Vec3::new(side.x * 4.0 * sign, 0.8, side.y * 4.0 * sign),
+                gravity: 0.0,
+                is_billboard: true,
+                roll: wp.x * 0.11,
+                spin: 0.35 * sign,
+            },
+        ));
+    }
+}
+
 /// Spawn a colossal 7.5-second 3D Thermonuclear Mushroom Cloud (blinding flash, rising fireball stem,
 /// billowing toroidal cap, supersonic Wilson condensation rings, fallout plumes & 1.8 km HDR PointLight)!
 pub fn spawn_strategic_nuke_detonation(

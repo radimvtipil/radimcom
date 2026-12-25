@@ -297,11 +297,18 @@ pub fn update_weather_and_tree_sway(
     // - Desert: sweeping windblown golden sand gusts!
     if cam_dist < 1300.0 {
         let perf = lobby.graphics_quality == GraphicsQuality::Performance;
+        let ultra = lobby.graphics_quality == GraphicsQuality::Ultra;
         let spread = (cam_dist * 0.70).clamp(90.0, 480.0);
         match weather.biome {
             BiomeTheme::Temperate => {
                 if weather.preset == LightingPreset::StormyDusk {
-                    let rain_count = if perf { 60u32 } else { 155u32 };
+                    let rain_count = if perf {
+                        60u32
+                    } else if ultra {
+                        240u32
+                    } else {
+                        155u32
+                    };
                     let rain_col = Color::srgba(0.70, 0.84, 0.98, 0.40 + flash * 0.28);
                     for i in 0..rain_count {
                         let fi = i as f32;
@@ -320,6 +327,8 @@ pub fn update_weather_and_tree_sway(
             BiomeTheme::Volcanic => {
                 let ember_count = if perf {
                     45u32
+                } else if ultra {
+                    190u32
                 } else if weather.preset == LightingPreset::StormyDusk {
                     125u32
                 } else {
@@ -343,6 +352,8 @@ pub fn update_weather_and_tree_sway(
             BiomeTheme::Tundra => {
                 let snow_count = if perf {
                     55u32
+                } else if ultra {
+                    240u32
                 } else if weather.preset == LightingPreset::StormyDusk {
                     160u32
                 } else {
@@ -370,6 +381,8 @@ pub fn update_weather_and_tree_sway(
             BiomeTheme::Desert => {
                 let sand_count = if perf {
                     40u32
+                } else if ultra {
+                    185u32
                 } else if weather.preset == LightingPreset::StormyDusk {
                     120u32
                 } else {

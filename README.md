@@ -18,9 +18,13 @@ A modern, multi-threaded, deterministic large-scale RTS built in **Rust + Bevy 0
 | :---: | :---: |
 | ![Volcanic Lava Battle](docs/screenshots/battle_volcanic.jpg) | ![Coastal Straits & Surf Foam](docs/screenshots/coastal_straits.jpg) |
 
+| **Arctic Tundra (Snow Pines & Ice Floes)** | **Desert Mesa (Saguaros, Acacias & Oasis)** |
+| :---: | :---: |
+| ![Arctic Tundra Biome](docs/screenshots/biome_tundra.jpg) | ![Desert Mesa Biome](docs/screenshots/biome_desert.jpg) |
+
 ## Highlights
 - **4 Complete Factions (T1–T4 Experimentals) with Custom PBR Armor:** **UEF**, **Cybran Nation**, **Aeon Illuminate**, and **Seraphim** — each with distinct T1–T4 3D silhouettes, procedural per-faction PBR armor textures (Albedo, Scharr Normal Maps, Metallic/Roughness & animated Fresnel/circuitry shaders), unique traits (Radar Stealth, Shields, Auto-Regen, 16 Experimentals), and per-faction weapon/UI audio signatures.
-- **10.24 km Battlefields & Next-Gen Terrain/Water Shaders:** Handcrafted presets + **Procedural Symmetrical Map Generator** (`Continents`, `Islands`, `Canyons`, `Crater`) with custom seeds, **4 Live-Swappable Biomes** (`Temperate`, `Volcanic Lava`, `Arctic Tundra`, `Desert Mesa`), Scharr normal-mapped **3-axis triplanar cliff rock**, and a **height-aware animated water/lava/ice shader** with turquoise shallows, lapping shoreline surf foam, and glowing volcanic coastlines on every map and flooded nuke crater.
+- **10.24 km Battlefields & Next-Gen Terrain/Water/Shield Shaders:** Handcrafted presets + **Procedural Symmetrical Map Generator** (`Continents`, `Islands`, `Canyons`, `Crater`) with custom seeds, **4 Live-Swappable Biomes** (`Temperate`, `Volcanic Lava`, `Arctic Tundra`, `Desert Mesa`) with biome-matched trees (conifers/oaks, charred volcanic snags, snow-capped pines, saguaros/acacias), **Concrete Base Aprons** beneath structures, Scharr normal-mapped **3-axis triplanar cliff rock**, **hexagonal Fresnel energy shields** with live impact ripples, **height-aware animated water/lava/ice**, and **`Ultra` / `High` / `Perf`** graphics tiers (up to 4096×4096 shadows & Ultra SSAO).
 - **Deep Classic SupCom Macro & Late-Game Mechanics:**
   - Full **Adjacency Economy Bonuses** (`MassStorage`, `EnergyStorage`, `PowerGenerator`/`HydroPlant`) with live color-coded link beams.
   - **Overlapping Shield Sharing** across adjacent allied shield domes.

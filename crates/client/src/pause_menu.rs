@@ -268,6 +268,11 @@ pub fn setup_pause_menu_ui(mut commands: Commands) {
                 .with_children(|row| {
                     spawn_option_btn(
                         row,
+                        "Quality: Ultra",
+                        PauseButtonAction::SetQuality(GraphicsQuality::Ultra),
+                    );
+                    spawn_option_btn(
+                        row,
                         "Quality: High",
                         PauseButtonAction::SetQuality(GraphicsQuality::High),
                     );

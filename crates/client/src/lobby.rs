@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Default)]
 pub enum GraphicsQuality {
+    Ultra,
     #[default]
     High,
     Performance,
@@ -590,12 +591,17 @@ pub fn setup_lobby_ui(mut commands: Commands, lobby: Res<LobbyState>) {
                 .with_children(|row| {
                     spawn_option_btn(
                         row,
+                        "Quality: Ultra",
+                        LobbyButtonAction::SetQuality(GraphicsQuality::Ultra),
+                    );
+                    spawn_option_btn(
+                        row,
                         "Quality: High",
                         LobbyButtonAction::SetQuality(GraphicsQuality::High),
                     );
                     spawn_option_btn(
                         row,
-                        "Quality: Performance",
+                        "Quality: Perf",
                         LobbyButtonAction::SetQuality(GraphicsQuality::Performance),
                     );
                     spawn_option_btn(row, "60 FPS", LobbyButtonAction::SetFpsCap(FpsCap::Fps60));
@@ -1400,23 +1406,52 @@ pub fn update_lobby_ui(
     }
 }
 
-/// Apply live Graphics Quality changes (`High` <-> `Performance`) to the 3D camera & sun shadows!
+/// Apply live Graphics Quality changes (`Ultra` / `High` / `Performance`) to the 3D camera,
+/// directional shadow map resolution, shadow cascades, and IBL reflection intensity!
 ///
-/// `Performance` removes full-screen SSAO (`High`) and HDR Bloom, and cuts directional shadow
-/// cascades from 4 down to 2 — reducing integrated-GPU fill-rate & bandwidth load by ~45–55%
-/// while preserving FXAA, PBR materials, water reflections, and crisp close-up shadows!
+/// - `Ultra`: 4096×4096 shadows, 3.6 km 4-cascade range, Ultra SSAO, vivid Bloom, crisp IBL (for RX 6800 4K/144Hz).
+/// - `High`: 2048×2048 shadows, 2.4 km 4-cascade range, High SSAO, balanced Bloom.
+/// - `Performance`: 2048×2048 shadows, 2 cascades, no SSAO/Bloom (best for integrated GPUs).
 pub fn apply_graphics_quality(
     mut commands: Commands,
     mut lobby: ResMut<LobbyState>,
+    mut shadow_map: ResMut<bevy::pbr::DirectionalLightShadowMap>,
     cam_q: Query<Entity, With<StrategicCamera>>,
+    mut ibl_q: Query<&mut EnvironmentMapLight, With<StrategicCamera>>,
     mut sun_q: Query<&mut CascadeShadowConfig, With<PrimarySunLight>>,
 ) {
     if lobby.applied_quality == lobby.graphics_quality {
         return;
     }
     let quality = lobby.graphics_quality;
+    shadow_map.size = match quality {
+        GraphicsQuality::Ultra => 4096,
+        GraphicsQuality::High | GraphicsQuality::Performance => 2048,
+    };
+    if let Ok(mut ibl) = ibl_q.get_single_mut() {
+        ibl.intensity = match quality {
+            GraphicsQuality::Ultra => 1420.0,
+            GraphicsQuality::High => 950.0,
+            GraphicsQuality::Performance => 620.0,
+        };
+    }
     if let Ok(cam_ent) = cam_q.get_single() {
         match quality {
+            GraphicsQuality::Ultra => {
+                commands.entity(cam_ent).insert((
+                    ScreenSpaceAmbientOcclusion {
+                        quality_level: ScreenSpaceAmbientOcclusionQualityLevel::Ultra,
+                        constant_object_thickness: 1.5,
+                    },
+                    Bloom {
+                        intensity: 0.30,
+                        low_frequency_boost: 0.64,
+                        low_frequency_boost_curvature: 0.88,
+                        high_pass_frequency: 0.86,
+                        ..Bloom::NATURAL
+                    },
+                ));
+            }
             GraphicsQuality::High => {
                 commands.entity(cam_ent).insert((
                     ScreenSpaceAmbientOcclusion {
@@ -1442,6 +1477,14 @@ pub fn apply_graphics_quality(
     }
     if let Ok(mut cascades) = sun_q.get_single_mut() {
         *cascades = match quality {
+            GraphicsQuality::Ultra => CascadeShadowConfigBuilder {
+                num_cascades: 4,
+                minimum_distance: 2.0,
+                first_cascade_far_bound: 300.0,
+                maximum_distance: 3600.0,
+                ..default()
+            }
+            .build(),
             GraphicsQuality::High => CascadeShadowConfigBuilder {
                 num_cascades: 4,
                 minimum_distance: 2.0,
