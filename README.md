@@ -28,6 +28,7 @@ A modern, multi-threaded, deterministic large-scale RTS built in **Rust + Bevy 0
 - **Deep Classic SupCom Macro & Late-Game Mechanics:**
   - Full **Adjacency Economy Bonuses** (`MassStorage`, `EnergyStorage`, `PowerGenerator`/`HydroPlant`) with live color-coded link beams.
   - **Overlapping Shield Sharing** across adjacent allied shield domes.
+  - **Cinematic 3D Combat VFX & Grounding:** Volumetric 3D expanding shockwave rings, thick glowing 3D HDR beam cylinders (`Microwave`, `Phason`, `Death Storm`, `TMD`/`SMD`), tumbling armor debris chunks, feathered ground contact shadows under every unit/building/aircraft, persistent tank tread tracks, and mass-scaled charred wrecks.
   - **ACU Enhancements** (`[H]/[J]/[K]/[L]/[V]`) & **SACU Specialization Presets** (`RAS Eco`, `Combat+Shield`, `Rapid Engineer`).
   - **6 Base Build Templates (`[TMPL]`)**, **Air Transport Auto-Ferry (`[Y]`)** with **Factory-to-Ferry Auto-Feed**, **Factory Pause (`[P]`)**, live **Build ETA / Drain Tooltips**, **T4 & Nuke Construction Tracker**, and floating **`+Mass` Reclaim Popups**.
 - **AI Personalities & 12-Wave Survival Defense:** Balanced, Rush, Turtle, Air Supremacy, and Experimental Rush AI personalities, Spectator All-AI mode, and 12-wave escalating Survival mode.

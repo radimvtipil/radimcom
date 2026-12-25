@@ -20,12 +20,14 @@ use crate::terrain_mesh::{
     apply_biome_prop_materials, build_terrain_base_albedo, build_terrain_mesh,
     build_terrain_normal_map, composite_terrain_with_fog, deform_terrain_crater,
     restore_terrain_mesh, spawn_deposit_meshes, spawn_environment_scenery, spawn_sky_and_horizon,
-    stamp_scorch_crater, MapSceneryEntity, WindSwayTree, TERRAIN_TEX_SIZE, WATER_LEVEL_M,
+    stamp_scorch_crater, stamp_tread_track, MapSceneryEntity, WindSwayTree, TERRAIN_TEX_SIZE,
+    WATER_LEVEL_M,
 };
 use crate::vfx::{
-    spawn_3d_flash, spawn_artillery_smoke_wisp, spawn_damaged_unit_smoke, spawn_dust_puff,
-    spawn_jet_afterburner_puff, spawn_naval_bow_wake, spawn_strategic_nuke_detonation,
-    spawn_water_splash, spawn_wreck_smoke_puff, ExplosionFlash, ExplosionLight, VfxAssets,
+    spawn_3d_flash, spawn_3d_shockwave_ring, spawn_artillery_smoke_wisp, spawn_damaged_unit_smoke,
+    spawn_debris_chunks, spawn_dust_puff, spawn_jet_afterburner_puff, spawn_naval_bow_wake,
+    spawn_strategic_nuke_detonation, spawn_water_splash, spawn_wreck_smoke_puff, ExplosionFlash,
+    ExplosionLight, VfxAssets,
 };
 use crate::weather::{LightingPreset, PrimarySunLight, RimFillLight, WeatherState};
 use bevy::image::ImageSampler;
@@ -874,6 +876,12 @@ pub struct MechLegVisual;
 pub struct ShieldDomeVisual;
 
 #[derive(Component)]
+pub struct ContactShadowVisual;
+
+#[derive(Component)]
+pub struct BeamVisual;
+
+#[derive(Component)]
 pub struct StrategicIconVisual;
 
 #[derive(Component)]
@@ -887,6 +895,9 @@ pub struct UnitAssetCache {
     pub leg_index: HashMap<EntityId, Vec<Entity>>,
     pub icon_index: HashMap<EntityId, Entity>,
     pub shield_dome_index: HashMap<EntityId, Entity>,
+    pub shadow_index: HashMap<EntityId, Entity>,
+    pub beam_core_index: HashMap<EntityId, Entity>,
+    pub beam_halo_index: HashMap<EntityId, Entity>,
     pub shield_last_hp: HashMap<EntityId, f32>,
     pub shield_hit_pulse: HashMap<EntityId, f32>,
     pub turret_recoil: HashMap<EntityId, f32>,
@@ -1307,6 +1318,9 @@ pub fn setup_scene(
         leg_index: HashMap::new(),
         icon_index: HashMap::new(),
         shield_dome_index: HashMap::new(),
+        shadow_index: HashMap::new(),
+        beam_core_index: HashMap::new(),
+        beam_halo_index: HashMap::new(),
         shield_last_hp: HashMap::new(),
         shield_hit_pulse: HashMap::new(),
         turret_recoil: HashMap::new(),
@@ -1952,6 +1966,32 @@ pub fn step_simulation(
                 };
                 audio.play_spatial(sfx, pos, cam_focus, cam_dist, gain);
             }
+            // Spawn real 3D volumetric expanding shockwave ring meshes & tumbling armor debris chunks!
+            if ev.kind != ProjectileKind::Flak
+                && cam_dist < StrategicCamera::ICON_LOD_DISTANCE * 1.35
+                && (is_strat_nuke || ev.is_acu_nuke || ev.radius >= 5.5)
+            {
+                spawn_3d_shockwave_ring(
+                    &mut commands,
+                    &vfx,
+                    pos,
+                    ev.radius,
+                    ev.kind,
+                    ev.is_acu_nuke,
+                );
+                if is_strat_nuke || ev.is_acu_nuke || ev.radius >= 9.0 {
+                    let debris_n = if is_strat_nuke {
+                        14
+                    } else if ev.is_acu_nuke {
+                        10
+                    } else if vfx_mult >= 2 {
+                        4
+                    } else {
+                        2
+                    };
+                    spawn_debris_chunks(&mut commands, &vfx, pos, ev.radius, debris_n);
+                }
+            }
 
             if active_explosions.len() < 300 || ev.is_acu_nuke || is_strat_nuke {
                 active_explosions.push(ActiveExplosion {
@@ -2190,6 +2230,8 @@ pub fn step_simulation(
                                     u.pos[2] - u.facing[1] * 3.5,
                                 );
                                 spawn_dust_puff(&mut commands, &vfx, &mut active_flashes, rear);
+                                stamp_tread_track(&mut fog_tex.base_albedo, u.pos[0], u.pos[2], 0.055);
+                                fog_tex.craters_dirty = true;
                                 dust_spawned += 1;
                             }
                         }
@@ -2344,6 +2386,10 @@ pub fn sync_unit_visuals(
         Query<(&mut Transform, &mut Visibility), With<ProjectileVisual>>,
         Query<(&mut Transform, &mut Visibility), With<ShieldDomeVisual>>,
     )>,
+    mut fx_queries: ParamSet<(
+        Query<(&mut Transform, &mut Visibility), (With<ContactShadowVisual>, Without<UnitVisual>, Without<TurretVisual>, Without<MechLegVisual>, Without<StrategicIconVisual>, Without<PropVisual>, Without<ProjectileVisual>, Without<ShieldDomeVisual>, Without<BeamVisual>)>,
+        Query<(&mut Transform, &mut Visibility), (With<BeamVisual>, Without<UnitVisual>, Without<TurretVisual>, Without<MechLegVisual>, Without<StrategicIconVisual>, Without<PropVisual>, Without<ProjectileVisual>, Without<ShieldDomeVisual>, Without<ContactShadowVisual>)>,
+    )>,
 ) {
     let Ok((cam, cam_gtf)) = cam_q.get_single() else {
         return;
@@ -2386,6 +2432,15 @@ pub fn sync_unit_visuals(
             commands.entity(ent).despawn();
         }
         for (_, ent) in cache.shield_dome_index.drain() {
+            commands.entity(ent).despawn();
+        }
+        for (_, ent) in cache.shadow_index.drain() {
+            commands.entity(ent).despawn();
+        }
+        for (_, ent) in cache.beam_core_index.drain() {
+            commands.entity(ent).despawn();
+        }
+        for (_, ent) in cache.beam_halo_index.drain() {
             commands.entity(ent).despawn();
         }
         cache.shield_last_hp.clear();
@@ -2473,6 +2528,15 @@ pub fn sync_unit_visuals(
         }
         if let Some(s_ent) = cache.shield_dome_index.remove(&id) {
             commands.entity(s_ent).despawn();
+        }
+        if let Some(sh_ent) = cache.shadow_index.remove(&id) {
+            commands.entity(sh_ent).despawn();
+        }
+        if let Some(bc_ent) = cache.beam_core_index.remove(&id) {
+            commands.entity(bc_ent).despawn();
+        }
+        if let Some(bh_ent) = cache.beam_halo_index.remove(&id) {
+            commands.entity(bh_ent).despawn();
         }
         cache.shield_last_hp.remove(&id);
         cache.shield_hit_pulse.remove(&id);
@@ -3035,6 +3099,176 @@ pub fn sync_unit_visuals(
                 cache.shield_dome_index.insert(u.id, s_ent);
             }
         }
+
+        // Sync soft feathered ground Contact Shadow quad beneath every visible unit, building & aircraft!
+        let show_shadow = show_mesh && !u.kind.is_naval();
+        let shadow_y = terrain.sample_height_f32(x, z).max(WATER_LEVEL_M) + 0.18;
+        let shadow_r = if u.kind.is_air() {
+            let alt = (y_base - shadow_y).max(0.0);
+            (u.radius * 1.15 + alt * 0.08).clamp(4.0, 26.0)
+        } else if u.kind.blueprint().is_structure {
+            (u.radius * 1.32).clamp(6.0, 48.0)
+        } else {
+            (u.radius * 1.24).clamp(3.2, 32.0)
+        };
+        let shadow_tf = Transform::from_translation(Vec3::new(x, shadow_y, z))
+            .with_scale(Vec3::new(shadow_r, 1.0, shadow_r));
+        if let Some(&sh_ent) = cache.shadow_index.get(&u.id) {
+            if let Ok((mut tf, mut vis)) = fx_queries.p0().get_mut(sh_ent) {
+                if !show_shadow {
+                    *vis = Visibility::Hidden;
+                } else {
+                    *vis = Visibility::Visible;
+                    *tf = shadow_tf;
+                }
+            }
+        } else {
+            let sh_mat = if u.kind.is_air() {
+                vfx.mat_air_shadow.clone()
+            } else {
+                vfx.mat_contact_shadow.clone()
+            };
+            let sh_ent = commands
+                .spawn((
+                    Mesh3d(vfx.ground_quad_mesh.clone()),
+                    MeshMaterial3d(sh_mat),
+                    shadow_tf,
+                    if show_shadow {
+                        Visibility::Visible
+                    } else {
+                        Visibility::Hidden
+                    },
+                    NotShadowCaster,
+                    ContactShadowVisual,
+                ))
+                .id();
+            cache.shadow_index.insert(u.id, sh_ent);
+        }
+
+        // Sync thick glowing 3D HDR beam cylinders for Microwave/Phason/Storm/TMD/SMD weapons!
+        let beam_spec = u.beam.and_then(|(end, bkind)| {
+            let (core_mat, halo_mat, core_r, halo_r, y_off) = match bkind {
+                BeamKind::MicrowaveLaser => (
+                    vfx.mat_beam_microwave_core.clone(),
+                    Some(vfx.mat_beam_microwave_halo.clone()),
+                    1.15,
+                    2.65,
+                    unit_mesh_height(u.kind) * 0.62,
+                ),
+                BeamKind::PhasonLaser => (
+                    vfx.mat_beam_phason_core.clone(),
+                    Some(vfx.mat_beam_phason_halo.clone()),
+                    1.55,
+                    3.45,
+                    if u.kind == UnitKind::GalacticColossus {
+                        31.0
+                    } else {
+                        -4.0
+                    },
+                ),
+                BeamKind::LightningStorm => (
+                    vfx.mat_beam_storm_core.clone(),
+                    None,
+                    1.05,
+                    0.0,
+                    unit_mesh_height(u.kind) * 0.65,
+                ),
+                BeamKind::TmdIntercept | BeamKind::SmdIntercept => (
+                    vfx.mat_beam_tmd.clone(),
+                    None,
+                    0.48,
+                    0.0,
+                    unit_mesh_height(u.kind) * 0.65,
+                ),
+                _ => return None,
+            };
+            let start = Vec3::new(x, y_base + y_off, z);
+            let target = Vec3::new(end[0], end[1], end[2]);
+            let delta = target - start;
+            let len = delta.length();
+            if len < 0.5 {
+                return None;
+            }
+            let mid = (start + target) * 0.5;
+            let rot = Quat::from_rotation_arc(Vec3::Y, delta / len);
+            Some((mid, rot, len, core_mat, halo_mat, core_r, halo_r))
+        });
+
+        if show_mesh {
+            if let Some((mid, rot, len, core_mat, halo_mat, core_r, halo_r)) = beam_spec {
+                let core_tf = Transform::from_translation(mid)
+                    .with_rotation(rot)
+                    .with_scale(Vec3::new(core_r, len, core_r));
+                if let Some(&bc_ent) = cache.beam_core_index.get(&u.id) {
+                    if let Ok((mut tf, mut vis)) = fx_queries.p1().get_mut(bc_ent) {
+                        *vis = Visibility::Visible;
+                        *tf = core_tf;
+                    }
+                } else {
+                    let bc_ent = commands
+                        .spawn((
+                            Mesh3d(vfx.beam_cyl_mesh.clone()),
+                            MeshMaterial3d(core_mat),
+                            core_tf,
+                            Visibility::Visible,
+                            NotShadowCaster,
+                            BeamVisual,
+                        ))
+                        .id();
+                    cache.beam_core_index.insert(u.id, bc_ent);
+                }
+
+                if let Some(h_mat) = halo_mat {
+                    let halo_tf = Transform::from_translation(mid)
+                        .with_rotation(rot)
+                        .with_scale(Vec3::new(halo_r, len, halo_r));
+                    if let Some(&bh_ent) = cache.beam_halo_index.get(&u.id) {
+                        if let Ok((mut tf, mut vis)) = fx_queries.p1().get_mut(bh_ent) {
+                            *vis = Visibility::Visible;
+                            *tf = halo_tf;
+                        }
+                    } else {
+                        let bh_ent = commands
+                            .spawn((
+                                Mesh3d(vfx.beam_cyl_mesh.clone()),
+                                MeshMaterial3d(h_mat),
+                                halo_tf,
+                                Visibility::Visible,
+                                NotShadowCaster,
+                                BeamVisual,
+                            ))
+                            .id();
+                        cache.beam_halo_index.insert(u.id, bh_ent);
+                    }
+                } else if let Some(&bh_ent) = cache.beam_halo_index.get(&u.id) {
+                    if let Ok((_, mut vis)) = fx_queries.p1().get_mut(bh_ent) {
+                        *vis = Visibility::Hidden;
+                    }
+                }
+            } else {
+                if let Some(&bc_ent) = cache.beam_core_index.get(&u.id) {
+                    if let Ok((_, mut vis)) = fx_queries.p1().get_mut(bc_ent) {
+                        *vis = Visibility::Hidden;
+                    }
+                }
+                if let Some(&bh_ent) = cache.beam_halo_index.get(&u.id) {
+                    if let Ok((_, mut vis)) = fx_queries.p1().get_mut(bh_ent) {
+                        *vis = Visibility::Hidden;
+                    }
+                }
+            }
+        } else {
+            if let Some(&bc_ent) = cache.beam_core_index.get(&u.id) {
+                if let Ok((_, mut vis)) = fx_queries.p1().get_mut(bc_ent) {
+                    *vis = Visibility::Hidden;
+                }
+            }
+            if let Some(&bh_ent) = cache.beam_halo_index.get(&u.id) {
+                if let Ok((_, mut vis)) = fx_queries.p1().get_mut(bh_ent) {
+                    *vis = Visibility::Hidden;
+                }
+            }
+        }
     }
 
     // Flush batched Concrete Base Apron splatmap updates at most once every 0.8 s!
@@ -3080,14 +3314,17 @@ pub fn sync_unit_visuals(
                 Visibility::Visible
             };
             let ent = if prop.kind == PropKind::Wreck {
-                // Wrecks use `UnitArmorMaterial` (with `NotShadowCaster` so battlefields stay silky smooth!).
+                // Scale charred wrecks organically from reclaimed mass value (tiny bots -> colossal T4 husks!).
+                let wreck_s = (0.68 + (prop.mass_left.to_f32().sqrt() * 0.032)).clamp(0.68, 2.55);
                 let rot = sample_ground_rot(px, pz)
                     * Quat::from_rotation_y((prop.id as f32 * 1.618) % std::f32::consts::TAU);
                 commands
                     .spawn((
                         Mesh3d(cache.mesh_wreck.clone()),
                         MeshMaterial3d(cache.mat_for_faction(Faction::Uef)),
-                        Transform::from_xyz(px, py, pz).with_rotation(rot),
+                        Transform::from_xyz(px, py, pz)
+                            .with_rotation(rot)
+                            .with_scale(Vec3::splat(wreck_s)),
                         vis,
                         NotShadowCaster,
                         PropVisual,
@@ -3378,28 +3615,18 @@ pub fn draw_tactical_overlays(
             gizmos.line(p + Vec3::new(0.0, -r, 0.0), p + Vec3::new(0.0, r, 0.0), col);
             gizmos.line(p + Vec3::new(0.0, 0.0, -r), p + Vec3::new(0.0, 0.0, r), col);
         } else if ex.kind == ProjectileKind::StrategicNuke {
-            // Triple expanding thermonuclear Mach waves + incandescent ground-zero ionization spire!
+            // Incandescent ground-zero ionization spire + far-visible outer Mach wave (inner rings are 3D meshes!).
             let mach_r = ex.max_radius * (0.18 + 1.38 * t.powf(0.55));
-            let fire_r = ex.max_radius * (0.14 + 0.92 * t.sqrt());
-            let core_r = ex.max_radius * (0.10 + 0.45 * t.sqrt());
             let mach_col = Color::linear_rgb(6.5 * fade, 7.6 * fade, 9.2 * fade);
-            let fire_col = Color::linear_rgb(8.2 * fade, 3.2 * fade, 0.45 * fade);
             let core_col = Color::linear_rgb(9.5 * fade, 8.2 * fade, 4.0 * fade);
             draw_terrain_ring(&mut gizmos, terrain, ex.pos.x, ex.pos.z, mach_r, 64, mach_col);
-            draw_terrain_ring(&mut gizmos, terrain, ex.pos.x, ex.pos.z, fire_r, 56, fire_col);
-            draw_terrain_ring(&mut gizmos, terrain, ex.pos.x, ex.pos.z, core_r, 40, core_col);
             gizmos.line(
                 ex.pos,
                 ex.pos + Vec3::new(0.0, 460.0 * t.sqrt().min(1.0), 0.0),
                 core_col,
             );
-        } else {
-            let segs = if ex.is_acu_nuke { 36 } else { 20 };
-            draw_terrain_ring(&mut gizmos, terrain, ex.pos.x, ex.pos.z, r, segs, col);
-            if ex.is_acu_nuke {
-                draw_terrain_ring(&mut gizmos, terrain, ex.pos.x, ex.pos.z, r * 0.62, 28, col);
-                gizmos.line(ex.pos, ex.pos + Vec3::new(0.0, r * 1.15, 0.0), col);
-            }
+        } else if ex.is_acu_nuke {
+            gizmos.line(ex.pos, ex.pos + Vec3::new(0.0, r * 1.15, 0.0), col);
         }
     }
 

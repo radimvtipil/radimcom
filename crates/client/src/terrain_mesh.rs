@@ -413,6 +413,24 @@ pub fn stamp_scorch_crater(base_albedo: &mut [[u8; 3]], wx: f32, wz: f32, radius
     }
 }
 
+/// Stamp subtle worn tank/Experimental tread ruts into the 512×512 terrain albedo map so active
+/// battle lanes organically accumulate dusty tracks and scarred earth over a match!
+pub fn stamp_tread_track(base_albedo: &mut [[u8; 3]], wx: f32, wz: f32, strength: f32) {
+    let size = TERRAIN_TEX_SIZE as i32;
+    let map_f = DEFAULT_MAP_SIZE_M as f32;
+    let px = ((wx / map_f) * size as f32) as i32;
+    let pz = ((wz / map_f) * size as f32) as i32;
+    if px < 0 || pz < 0 || px >= size || pz >= size {
+        return;
+    }
+    let idx = (pz as usize) * TERRAIN_TEX_SIZE + (px as usize);
+    let mul = (1.0 - strength.clamp(0.0, 0.14)).clamp(0.84, 1.0);
+    // Keep tracks subtle and warm-tinted (never jet black) so grass turns into worn dirt lanes.
+    base_albedo[idx][0] = ((base_albedo[idx][0] as f32 * (mul + 0.015)).min(255.0)) as u8;
+    base_albedo[idx][1] = (base_albedo[idx][1] as f32 * mul) as u8;
+    base_albedo[idx][2] = (base_albedo[idx][2] as f32 * (mul - 0.012)) as u8;
+}
+
 /// Composite 512×512 detailed terrain albedo with live bilinearly-smoothed 128×128 Fog of War!
 pub fn composite_terrain_with_fog(
     base_albedo: &[[u8; 3]],

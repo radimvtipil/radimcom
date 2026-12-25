@@ -26,6 +26,23 @@ pub struct VfxAssets {
     pub nuke_sphere_mesh: Handle<Mesh>,
     pub nuke_torus_mesh: Handle<Mesh>,
     pub nuke_stem_mesh: Handle<Mesh>,
+    pub ground_quad_mesh: Handle<Mesh>,
+    pub shockwave_ring_mesh: Handle<Mesh>,
+    pub beam_cyl_mesh: Handle<Mesh>,
+    pub debris_mesh: Handle<Mesh>,
+    pub mat_contact_shadow: Handle<StandardMaterial>,
+    pub mat_air_shadow: Handle<StandardMaterial>,
+    pub mat_shock_orange: Handle<StandardMaterial>,
+    pub mat_shock_cyan: Handle<StandardMaterial>,
+    pub mat_shock_gold: Handle<StandardMaterial>,
+    pub mat_shock_nuke: Handle<StandardMaterial>,
+    pub mat_beam_microwave_core: Handle<StandardMaterial>,
+    pub mat_beam_microwave_halo: Handle<StandardMaterial>,
+    pub mat_beam_phason_core: Handle<StandardMaterial>,
+    pub mat_beam_phason_halo: Handle<StandardMaterial>,
+    pub mat_beam_storm_core: Handle<StandardMaterial>,
+    pub mat_beam_tmd: Handle<StandardMaterial>,
+    pub mat_debris_dark: Handle<StandardMaterial>,
     pub mat_blast_orange: Handle<StandardMaterial>,
     pub mat_blast_yellow: Handle<StandardMaterial>,
     pub mat_blast_cyan: Handle<StandardMaterial>,
@@ -80,6 +97,59 @@ pub struct NukeMushroomPart {
     pub start_scale: Vec3,
     pub end_scale: Vec3,
     pub spin_y: f32,
+}
+
+/// Animated 3D expanding volumetric shockwave ring mesh replacing flat 1px wireframe circles!
+#[derive(Component)]
+pub struct ShockwaveRing {
+    pub age: f32,
+    pub lifetime: f32,
+    pub start_radius: f32,
+    pub end_radius: f32,
+    pub thickness: f32,
+}
+
+/// Tumbling 3D armor debris chunk with gravity and ground bounce on heavy unit destruction!
+#[derive(Component)]
+pub struct DebrisChunk {
+    pub age: f32,
+    pub lifetime: f32,
+    pub velocity: Vec3,
+    pub ang_vel: Vec3,
+    pub ground_y: f32,
+    pub scale: f32,
+}
+
+/// Generate a soft feathered radial ambient-occlusion contact shadow texture for grounding units & buildings.
+fn build_contact_shadow_texture() -> Image {
+    let size = 64usize;
+    let mut rgba = vec![0u8; size * size * 4];
+    for y in 0..size {
+        for x in 0..size {
+            let u = (x as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+            let v = (y as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+            let r = (u * u + v * v).sqrt();
+            let a = (1.0 - r).clamp(0.0, 1.0).powf(1.85) * 0.62;
+            let off = (y * size + x) * 4;
+            rgba[off] = 6;
+            rgba[off + 1] = 10;
+            rgba[off + 2] = 16;
+            rgba[off + 3] = (a * 255.0) as u8;
+        }
+    }
+    let mut img = Image::new(
+        Extent3d {
+            width: size as u32,
+            height: size as u32,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        rgba,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+    );
+    img.sampler = ImageSampler::linear();
+    img
 }
 
 /// Generate a soft turbulent radial smoke cloud sprite (RGBA8, smooth alpha falloff to 0 at edges).
@@ -171,6 +241,100 @@ pub fn setup_vfx_assets(
     let nuke_sphere_mesh = meshes.add(Sphere::new(1.0).mesh().ico(3).unwrap());
     let nuke_torus_mesh = meshes.add(Torus::new(0.45, 1.0));
     let nuke_stem_mesh = meshes.add(Cylinder::new(1.0, 1.0));
+    let ground_quad_mesh = meshes.add(Plane3d::default().mesh().size(2.0, 2.0));
+    let shockwave_ring_mesh = meshes.add(Torus::new(0.91, 1.0));
+    let beam_cyl_mesh = meshes.add(Cylinder::new(1.0, 1.0));
+    let debris_mesh = meshes.add(Cuboid::new(1.3, 0.42, 0.88));
+
+    let shadow_tex = images.add(build_contact_shadow_texture());
+    let mat_contact_shadow = materials.add(StandardMaterial {
+        base_color: Color::srgba(1.0, 1.0, 1.0, 0.85),
+        base_color_texture: Some(shadow_tex.clone()),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        depth_bias: 2.0,
+        ..default()
+    });
+    let mat_air_shadow = materials.add(StandardMaterial {
+        base_color: Color::srgba(1.0, 1.0, 1.0, 0.48),
+        base_color_texture: Some(shadow_tex),
+        alpha_mode: AlphaMode::Blend,
+        unlit: true,
+        depth_bias: 2.0,
+        ..default()
+    });
+
+    let mat_shock_orange = materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(4.6, 1.75, 0.25),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    });
+    let mat_shock_cyan = materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(0.95, 3.8, 5.2),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    });
+    let mat_shock_gold = materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(4.4, 3.2, 0.65),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    });
+    let mat_shock_nuke = materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(5.8, 6.8, 8.8),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    });
+
+    let mat_beam_microwave_core = materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(10.0, 3.6, 4.2),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        ..default()
+    });
+    let mat_beam_microwave_halo = materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(5.8, 0.22, 0.55),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        ..default()
+    });
+    let mat_beam_phason_core = materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(4.8, 10.0, 8.2),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        ..default()
+    });
+    let mat_beam_phason_halo = materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(0.35, 6.4, 3.4),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        ..default()
+    });
+    let mat_beam_storm_core = materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(6.2, 8.8, 10.0),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        ..default()
+    });
+    let mat_beam_tmd = materials.add(StandardMaterial {
+        base_color: Color::linear_rgb(2.4, 6.6, 8.6),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        ..default()
+    });
+    let mat_debris_dark = materials.add(StandardMaterial {
+        base_color: Color::srgb(0.18, 0.17, 0.18),
+        metallic: 0.65,
+        perceptual_roughness: 0.58,
+        ..default()
+    });
 
     let mat_nuke_core = materials.add(StandardMaterial {
         base_color: Color::linear_rgb(9.5, 8.6, 6.4),
@@ -390,6 +554,23 @@ pub fn setup_vfx_assets(
         nuke_sphere_mesh,
         nuke_torus_mesh,
         nuke_stem_mesh,
+        ground_quad_mesh,
+        shockwave_ring_mesh,
+        beam_cyl_mesh,
+        debris_mesh,
+        mat_contact_shadow,
+        mat_air_shadow,
+        mat_shock_orange,
+        mat_shock_cyan,
+        mat_shock_gold,
+        mat_shock_nuke,
+        mat_beam_microwave_core,
+        mat_beam_microwave_halo,
+        mat_beam_phason_core,
+        mat_beam_phason_halo,
+        mat_beam_storm_core,
+        mat_beam_tmd,
+        mat_debris_dark,
         mat_blast_orange,
         mat_blast_yellow,
         mat_blast_cyan,
@@ -1398,16 +1579,136 @@ pub fn spawn_strategic_nuke_detonation(
     }
 }
 
-/// Animate, camera-billboard, swirl & despawn all soft smoke, blast, dust, spark, PointLight & 3D Nuke Mushroom VFX!
+/// Spawn a real 3D translucent volumetric expanding shockwave ring mesh (replaces 1px wireframe circles!).
+pub fn spawn_3d_shockwave_ring(
+    commands: &mut Commands,
+    assets: &VfxAssets,
+    pos: Vec3,
+    max_radius: f32,
+    kind: ProjectileKind,
+    is_acu_nuke: bool,
+) {
+    let mat = if is_acu_nuke || kind == ProjectileKind::StrategicNuke {
+        assets.mat_shock_nuke.clone()
+    } else if kind == ProjectileKind::AcuBlast {
+        assets.mat_shock_cyan.clone()
+    } else if matches!(kind, ProjectileKind::Artillery | ProjectileKind::Bomb | ProjectileKind::Missile) {
+        assets.mat_shock_orange.clone()
+    } else {
+        assets.mat_shock_gold.clone()
+    };
+    let lifetime = if kind == ProjectileKind::StrategicNuke {
+        4.2
+    } else if is_acu_nuke {
+        1.8
+    } else {
+        0.38
+    };
+    let thickness = if kind == ProjectileKind::StrategicNuke {
+        0.24
+    } else if is_acu_nuke {
+        0.18
+    } else {
+        0.14
+    };
+    commands.spawn((
+        Mesh3d(assets.shockwave_ring_mesh.clone()),
+        MeshMaterial3d(mat),
+        Transform::from_translation(pos + Vec3::Y * 0.85)
+            .with_scale(Vec3::new(max_radius * 0.16, 1.0, max_radius * 0.16)),
+        NotShadowCaster,
+        ShockwaveRing {
+            age: 0.0,
+            lifetime,
+            start_radius: (max_radius * 0.16).max(0.8),
+            end_radius: (max_radius * 1.08).max(2.5),
+            thickness,
+        },
+    ));
+}
+
+/// Spawn tumbling 3D metal debris slabs that blast skyward and bounce across the ground!
+pub fn spawn_debris_chunks(
+    commands: &mut Commands,
+    assets: &VfxAssets,
+    pos: Vec3,
+    radius: f32,
+    count: usize,
+) {
+    let seed = ((pos.x * 13.7 + pos.z * 29.3) as i32).unsigned_abs();
+    for i in 0..count {
+        let ang = ((seed.wrapping_add(i as u32 * 97)) as f32 * 0.618_034) * std::f32::consts::TAU;
+        let elev_spd = 26.0 + ((i * 37) % 100) as f32 * 0.34 + radius * 1.2;
+        let out_spd = 14.0 + ((i * 53) % 100) as f32 * 0.28 + radius * 0.9;
+        let chunk_s = (0.7 + (radius * 0.045)).clamp(0.75, 2.4);
+        commands.spawn((
+            Mesh3d(assets.debris_mesh.clone()),
+            MeshMaterial3d(assets.mat_debris_dark.clone()),
+            Transform::from_translation(pos + Vec3::Y * 2.2)
+                .with_scale(Vec3::splat(chunk_s)),
+            NotShadowCaster,
+            DebrisChunk {
+                age: 0.0,
+                lifetime: 1.1 + (i % 3) as f32 * 0.25,
+                velocity: Vec3::new(ang.cos() * out_spd, elev_spd, ang.sin() * out_spd),
+                ang_vel: Vec3::new(4.2 + (i % 3) as f32 * 1.8, 3.1, -5.0 + (i % 4) as f32),
+                ground_y: pos.y + 0.35,
+                scale: chunk_s,
+            },
+        ));
+    }
+}
+
+/// Animate, camera-billboard, swirl & despawn all soft smoke, blast, dust, spark, shockwave ring, debris, PointLight & 3D Nuke Mushroom VFX!
+#[allow(clippy::type_complexity)]
 pub fn update_vfx_flashes(
     mut commands: Commands,
     time: Res<Time>,
     cam_q: Query<&GlobalTransform, With<StrategicCamera>>,
-    mut q: Query<(Entity, &mut Transform, &mut ExplosionFlash), Without<NukeMushroomPart>>,
-    mut nuke_q: Query<(Entity, &mut Transform, &mut Visibility, &mut NukeMushroomPart), Without<ExplosionFlash>>,
+    mut q: Query<(Entity, &mut Transform, &mut ExplosionFlash), (Without<NukeMushroomPart>, Without<ShockwaveRing>, Without<DebrisChunk>)>,
+    mut ring_q: Query<(Entity, &mut Transform, &mut ShockwaveRing), (Without<ExplosionFlash>, Without<NukeMushroomPart>, Without<DebrisChunk>)>,
+    mut debris_q: Query<(Entity, &mut Transform, &mut DebrisChunk), (Without<ExplosionFlash>, Without<NukeMushroomPart>, Without<ShockwaveRing>)>,
+    mut nuke_q: Query<(Entity, &mut Transform, &mut Visibility, &mut NukeMushroomPart), (Without<ExplosionFlash>, Without<ShockwaveRing>, Without<DebrisChunk>)>,
     mut light_q: Query<(Entity, &mut PointLight, &mut ExplosionLight)>,
 ) {
     let dt = time.delta_secs();
+    for (ent, mut tf, mut ring) in ring_q.iter_mut() {
+        ring.age += dt;
+        if ring.age >= ring.lifetime {
+            commands.entity(ent).despawn();
+            continue;
+        }
+        let t = (ring.age / ring.lifetime).clamp(0.0, 1.0);
+        let r = ring.start_radius + (ring.end_radius - ring.start_radius) * t.sqrt();
+        let fade = (1.0 - t) * (1.0 - t);
+        let ry = (r * ring.thickness * fade).max(0.08);
+        tf.scale = Vec3::new(r, ry, r);
+    }
+    for (ent, mut tf, mut d) in debris_q.iter_mut() {
+        d.age += dt;
+        if d.age >= d.lifetime {
+            commands.entity(ent).despawn();
+            continue;
+        }
+        d.velocity.y -= 58.0 * dt;
+        tf.translation += d.velocity * dt;
+        if tf.translation.y < d.ground_y {
+            tf.translation.y = d.ground_y;
+            d.velocity.y = d.velocity.y.abs() * 0.34;
+            d.velocity.x *= 0.62;
+            d.velocity.z *= 0.62;
+            d.ang_vel *= 0.65;
+        }
+        tf.rotation = tf.rotation * Quat::from_euler(
+            EulerRot::XYZ,
+            d.ang_vel.x * dt,
+            d.ang_vel.y * dt,
+            d.ang_vel.z * dt,
+        );
+        let t = d.age / d.lifetime;
+        let s = if t > 0.72 { d.scale * (1.0 - (t - 0.72) / 0.28) } else { d.scale };
+        tf.scale = Vec3::splat(s.max(0.05));
+    }
     for (ent, mut light, mut ex_l) in light_q.iter_mut() {
         ex_l.age += dt;
         if ex_l.age >= ex_l.lifetime {
