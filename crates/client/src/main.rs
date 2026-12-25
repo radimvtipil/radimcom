@@ -29,7 +29,7 @@ use economy_ui::{
     update_economy_and_context_hud, update_inspector_and_acu_upgrade_hud, BuildGhostPool,
     BuildPlacementState,
 };
-use gltf_loader::load_gltf_overrides;
+use gltf_loader::{apply_gltf_team_tints, load_gltf_overrides};
 use lobby::{
     apply_graphics_quality, pace_frame_rate, setup_archive_browser_ui, setup_lobby_ui,
     update_archive_browser_ui, update_lobby_ui, AiFactionMode, AiPersonalityMode,
@@ -616,6 +616,7 @@ fn main() {
                 (
                     rebuild_map_visuals_if_needed,
                     sync_unit_visuals,
+                    apply_gltf_team_tints,
                     update_vfx_flashes,
                     update_weather_and_tree_sway,
                     update_minimap_texture,

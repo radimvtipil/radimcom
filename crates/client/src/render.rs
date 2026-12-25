@@ -1,7 +1,7 @@
 use crate::audio::{AudioEngine, SfxKind};
 use crate::music::{music_intensity_label, MusicMood};
 use crate::camera::StrategicCamera;
-use crate::gltf_loader::GltfModelOverrides;
+use crate::gltf_loader::{GltfModelOverrides, GltfTeamTint};
 use crate::lobby::{GraphicsQuality, LobbyState};
 use crate::minimap::MinimapState;
 use crate::models::{
@@ -2684,11 +2684,20 @@ pub fn sync_unit_visuals(
         let roll_angle = if u.kind.is_air() { -u.bank } else { torso_roll };
         let body_rot = slope_rot * Quat::from_rotation_y(yaw) * Quat::from_rotation_z(roll_angle);
 
-        let body_override = gltf_overrides.body_scenes.get(&u.kind);
-        let body_s = if body_override.is_some() {
-            GltfModelOverrides::target_scale(u.kind)
+        let body_override = gltf_overrides.get_body(u.faction, u.kind);
+        let (body_s, body_y_off, body_yaw_off) = if let Some(ov) = body_override {
+            (
+                GltfModelOverrides::target_scale(u.kind) * ov.meta.scale_mul,
+                ov.meta.y_offset,
+                ov.meta.yaw_rad,
+            )
         } else {
-            1.0
+            (1.0, 0.0, 0.0)
+        };
+        let final_body_rot = if body_yaw_off.abs() > 0.0001 {
+            body_rot * Quat::from_rotation_y(body_yaw_off)
+        } else {
+            body_rot
         };
 
         if let Some(&entity) = cache.unit_index.get(&u.id) {
@@ -2697,8 +2706,8 @@ pub fn sync_unit_visuals(
                     *vis = Visibility::Hidden;
                 } else {
                     *vis = Visibility::Visible;
-                    tf.translation = Vec3::new(x, y, z);
-                    tf.rotation = body_rot;
+                    tf.translation = Vec3::new(x, y + body_y_off, z);
+                    tf.rotation = final_body_rot;
                     tf.scale = Vec3::new(body_s, body_s * h_scale, body_s);
                 }
             }
@@ -2708,12 +2717,18 @@ pub fn sync_unit_visuals(
             } else {
                 Visibility::Hidden
             };
-            let tf = Transform::from_translation(Vec3::new(x, y, z))
-                .with_rotation(body_rot)
+            let tf = Transform::from_translation(Vec3::new(x, y + body_y_off, z))
+                .with_rotation(final_body_rot)
                 .with_scale(Vec3::new(body_s, body_s * h_scale, body_s));
-            let ent = if let Some(scene) = body_override {
+            let ent = if let Some(ov) = body_override {
                 commands
-                    .spawn((SceneRoot(scene.clone()), tf, vis, UnitVisual))
+                    .spawn((
+                        SceneRoot(ov.scene.clone()),
+                        GltfTeamTint(u.team),
+                        tf,
+                        vis,
+                        UnitVisual,
+                    ))
                     .id()
             } else {
                 let mesh = cache.body_meshes[&(u.faction, u.kind, u.team)].clone();
@@ -2899,29 +2914,43 @@ pub fn sync_unit_visuals(
                 + forward_mount
                 + slope_rot * Vec3::new(0.0, pivot_y * h_scale + y_pump, 0.0)
                 + recoil_kick;
-            let turret_override = gltf_overrides.turret_scenes.get(&u.kind);
-            let turret_s = if turret_override.is_some() {
-                GltfModelOverrides::target_scale(u.kind)
+            let turret_override = gltf_overrides.get_turret(u.faction, u.kind);
+            let (turret_s, turret_y_ov, turret_yaw_off) = if let Some(ov) = turret_override {
+                (
+                    GltfModelOverrides::target_scale(u.kind) * ov.meta.scale_mul,
+                    ov.meta.turret_y.unwrap_or(pivot_y),
+                    ov.meta.yaw_rad,
+                )
             } else {
-                1.0
+                (1.0, pivot_y, 0.0)
             };
+            let final_turret_rot = if turret_yaw_off.abs() > 0.0001 {
+                turret_rot * Quat::from_rotation_y(turret_yaw_off)
+            } else {
+                turret_rot
+            };
+            let final_t_pos = Vec3::new(x, y, z)
+                + forward_mount
+                + slope_rot * Vec3::new(0.0, turret_y_ov * h_scale + y_pump, 0.0)
+                + recoil_kick;
             if let Some(&t_ent) = cache.turret_index.get(&u.id) {
                 if let Ok((mut tf, mut vis)) = queries.p1().get_mut(t_ent) {
                     if !show_mesh {
                         *vis = Visibility::Hidden;
                     } else {
                         *vis = Visibility::Visible;
-                        tf.translation = t_pos;
-                        tf.rotation = turret_rot;
+                        tf.translation = final_t_pos;
+                        tf.rotation = final_turret_rot;
                         tf.scale = Vec3::new(turret_s, turret_s * h_scale, turret_s);
                     }
                 }
-            } else if let Some(scene) = turret_override {
+            } else if let Some(ov) = turret_override {
                 let t_ent = commands
                     .spawn((
-                        SceneRoot(scene.clone()),
-                        Transform::from_translation(t_pos)
-                            .with_rotation(turret_rot)
+                        SceneRoot(ov.scene.clone()),
+                        GltfTeamTint(u.team),
+                        Transform::from_translation(final_t_pos)
+                            .with_rotation(final_turret_rot)
                             .with_scale(Vec3::new(turret_s, turret_s * h_scale, turret_s)),
                         if show_mesh {
                             Visibility::Visible
