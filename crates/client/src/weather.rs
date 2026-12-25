@@ -12,6 +12,7 @@ pub enum LightingPreset {
     Noon,
     GoldenHour,
     StormyDusk,
+    Midnight,
 }
 
 impl LightingPreset {
@@ -19,7 +20,18 @@ impl LightingPreset {
         match self {
             Self::Noon => Self::GoldenHour,
             Self::GoldenHour => Self::StormyDusk,
-            Self::StormyDusk => Self::Noon,
+            Self::StormyDusk => Self::Midnight,
+            Self::Midnight => Self::Noon,
+        }
+    }
+
+    pub fn from_str_opt(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "noon" | "day" => Some(Self::Noon),
+            "sunset" | "golden" | "gold" => Some(Self::GoldenHour),
+            "storm" | "dusk" | "stormy" => Some(Self::StormyDusk),
+            "night" | "midnight" => Some(Self::Midnight),
+            _ => None,
         }
     }
 
@@ -28,6 +40,7 @@ impl LightingPreset {
             Self::Noon => "Bright Noon",
             Self::GoldenHour => "Golden Sunset",
             Self::StormyDusk => "Stormy Dusk",
+            Self::Midnight => "Starry Night",
         }
     }
 }
@@ -48,6 +61,9 @@ pub struct WeatherState {
     pub lightning_cooldown: f32,
     pub thunder_delay: f32,
     pub bolt_seed: f32,
+    /// Optional smooth orbiting Day-Night cycle (`[Shift+F6]` toggles!).
+    pub auto_cycle: bool,
+    pub cycle_phase: f32,
 }
 
 /// Press `F6` to cycle lighting/weather presets (Noon -> Golden Sunset -> Stormy Dusk),
@@ -72,11 +88,33 @@ pub fn update_weather_and_tree_sway(
     let t = time.elapsed_secs();
 
     if keys.just_pressed(KeyCode::F6) {
-        weather.preset = weather.preset.next();
+        let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
+        if shift {
+            weather.auto_cycle = !weather.auto_cycle;
+            audio.play_ui(SfxKind::UiToggle, 0.45);
+        } else {
+            weather.auto_cycle = false;
+            weather.preset = weather.preset.next();
+            weather.dirty = true;
+            weather.lightning_flash = 0.0;
+            weather.lightning_cooldown = 4.5;
+            weather.thunder_delay = 0.0;
+            audio.play_ui(SfxKind::UiToggle, 0.45);
+        }
+    }
+    if weather.auto_cycle && !lobby.in_lobby {
+        // Full scenic Day -> Sunset -> Storm -> Night -> Dawn cycle every ~180 seconds.
+        weather.cycle_phase = (weather.cycle_phase + dt / 180.0).fract();
+        weather.preset = if weather.cycle_phase < 0.35 {
+            LightingPreset::Noon
+        } else if weather.cycle_phase < 0.56 {
+            LightingPreset::GoldenHour
+        } else if weather.cycle_phase < 0.72 {
+            LightingPreset::StormyDusk
+        } else {
+            LightingPreset::Midnight
+        };
         weather.dirty = true;
-        weather.lightning_flash = 0.0;
-        weather.lightning_cooldown = 4.5;
-        weather.thunder_delay = 0.0;
     }
 
     // Periodic dramatic forked lightning flashes + delayed rolling thunder during Stormy Dusk!
@@ -106,11 +144,15 @@ pub fn update_weather_and_tree_sway(
     let flash = weather.lightning_flash * weather.lightning_flash;
     let half = DEFAULT_MAP_SIZE_M as f32 * 0.5;
 
-    if weather.dirty || flash > 0.001 || weather.preset == LightingPreset::StormyDusk {
+    if weather.dirty
+        || flash > 0.001
+        || weather.preset == LightingPreset::StormyDusk
+        || weather.auto_cycle
+    {
         let (
             mut sun_col,
             sun_lux,
-            sun_pos,
+            mut sun_pos,
             rim_col,
             rim_lux,
             mut amb_col,
@@ -159,7 +201,26 @@ pub fn update_weather_and_tree_sway(
                     0.56 + flash * 0.44,
                 ),
             ),
+            LightingPreset::Midnight => (
+                Color::srgb(0.56, 0.72, 1.0),
+                7_400.0,
+                Vec3::new(half + 2600.0, 3600.0, half - 2800.0),
+                Color::srgb(0.26, 0.44, 0.78),
+                3_800.0,
+                Color::srgb(0.24, 0.34, 0.56),
+                155.0,
+                Color::srgb(0.04, 0.06, 0.12),
+                Color::srgb(0.11, 0.16, 0.28),
+            ),
         };
+        if weather.auto_cycle {
+            let ang = weather.cycle_phase * std::f32::consts::TAU;
+            sun_pos = Vec3::new(
+                half + ang.cos() * 4400.0,
+                1600.0 + ang.sin().abs() * 2500.0,
+                half + (ang * 0.5).sin() * 3400.0,
+            );
+        }
 
         // Harmonize sky dome, horizon fog & ambient light with the active Terrain Biome Theme!
         let (fog_mul, sky_mul, amb_mul, sun_mul) = match weather.biome {
@@ -288,6 +349,22 @@ pub fn update_weather_and_tree_sway(
         let end_fork = mid_fork + Vec3::new(38.0, -95.0, -25.0);
         gizmos.line(fork_pt, mid_fork, branch_col);
         gizmos.line(mid_fork, end_fork, branch_col);
+    }
+
+    // Subtle twinkling high-altitude stars during Midnight night battles!
+    if weather.preset == LightingPreset::Midnight {
+        let star_r = (cam_dist * 1.45).clamp(600.0, 2600.0);
+        for i in 0..48u32 {
+            let fi = i as f32;
+            let a = fi * 2.399_96;
+            let r = star_r * ((fi * 0.618).fract() * 0.85 + 0.15);
+            let sy = cam_focus_y + 420.0 + ((fi * 17.3).sin().abs()) * 260.0;
+            let sx = cam_focus.x + a.cos() * r;
+            let sz = cam_focus.y + a.sin() * r;
+            let tw = 0.55 + 0.45 * (t * (1.2 + (fi % 5.0) * 0.4) + fi).sin();
+            let col = Color::linear_rgb(2.4 * tw, 2.7 * tw, 3.6 * tw);
+            gizmos.line(Vec3::new(sx, sy, sz), Vec3::new(sx + 2.4, sy + 2.4, sz), col);
+        }
     }
 
     // Biome-authentic ambient weather particles at tactical zoom!

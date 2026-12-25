@@ -151,6 +151,16 @@ fn main() {
         .find(|w| w[0] == "--fps")
         .and_then(|w| FpsCap::from_str_opt(&w[1]))
         .unwrap_or(FpsCap::Fps60);
+    let ui_scale_val = args
+        .windows(2)
+        .find(|w| w[0] == "--ui-scale")
+        .and_then(|w| w[1].parse::<f32>().ok())
+        .map(|s| s.clamp(0.85, 2.0))
+        .unwrap_or(1.0);
+    let weather_override = args
+        .windows(2)
+        .find(|w| w[0] == "--weather" || w[0] == "--sky")
+        .and_then(|w| weather::LightingPreset::from_str_opt(&w[1]));
     let window_mode = if windowed || screenshot_path.is_some() {
         WindowMode::Windowed
     } else {
@@ -540,6 +550,11 @@ fn main() {
         cam_yaw: cam_yaw_override,
         ..default()
     };
+    let mut lobby_state = lobby_state;
+    lobby_state.ui_scale = ui_scale_val;
+    if let Some(w) = weather_override {
+        lobby_state.weather_preset = w;
+    }
 
     App::new()
         .add_plugins((
@@ -566,6 +581,8 @@ fn main() {
         .insert_resource(screenshot_state)
         .insert_resource(AudioEngine::start())
         .insert_resource(FramePacer::new(fps_cap, uncapped))
+        .insert_resource(UiScale(ui_scale_val))
+        .insert_resource(InitialWeatherOverride(weather_override))
         .init_resource::<SelectionState>()
         .init_resource::<BuildPlacementState>()
         .init_resource::<BuildGhostPool>()
@@ -662,6 +679,9 @@ fn clear_stale_cursor_on_touch(
     }
 }
 
+#[derive(Resource)]
+struct InitialWeatherOverride(Option<weather::LightingPreset>);
+
 #[derive(Resource, Default)]
 struct ScreenshotCaptureState {
     auto_path: Option<String>,
@@ -677,9 +697,15 @@ struct ScreenshotCaptureState {
 fn handle_screenshots(
     mut commands: Commands,
     keys: Res<ButtonInput<KeyCode>>,
+    mut init_w: ResMut<InitialWeatherOverride>,
+    mut weather: ResMut<weather::WeatherState>,
     mut state: ResMut<ScreenshotCaptureState>,
     mut cam_q: Query<&mut camera::StrategicCamera>,
 ) {
+    if let Some(w) = init_w.0.take() {
+        weather.preset = w;
+        weather.dirty = true;
+    }
     if keys.just_pressed(KeyCode::F12) {
         let _ = std::fs::create_dir_all("screenshots");
         let ts = std::time::SystemTime::now()

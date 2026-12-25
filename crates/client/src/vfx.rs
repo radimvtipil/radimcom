@@ -666,11 +666,23 @@ pub fn spawn_3d_flash(
         },
     ));
 
-    // Dynamic 3D PointLight illuminates nearby UEF steel armor, pine trees & terrain craters!
-    if !is_muzzle && (radius >= 7.5 || is_acu_nuke) && (*active_lights < MAX_EXPLOSION_LIGHTS || is_acu_nuke) {
+    // Dynamic 3D PointLight illuminates nearby armor, pine trees & terrain craters (including heavy muzzle flashes!).
+    let heavy_muzzle = is_muzzle && radius >= 4.0;
+    if ((!is_muzzle && (radius >= 7.5 || is_acu_nuke)) || heavy_muzzle)
+        && (*active_lights < MAX_EXPLOSION_LIGHTS || is_acu_nuke)
+    {
         *active_lights += 1;
         let (light_col, peak_intensity, range, light_life) = if is_acu_nuke {
             (Color::srgb(0.60, 0.90, 1.0), 85_000_000.0, 520.0, 2.2)
+        } else if heavy_muzzle {
+            let col = match kind {
+                ProjectileKind::AcuBlast => Color::srgb(0.32, 0.88, 1.0),
+                ProjectileKind::CybranLaser => Color::srgb(1.0, 0.28, 0.34),
+                ProjectileKind::AeonPlasma => Color::srgb(0.30, 1.0, 0.70),
+                _ => Color::srgb(1.0, 0.72, 0.32),
+            };
+            let power = (radius * 1_100_000.0).clamp(4_500_000.0, 18_000_000.0);
+            (col, power, 95.0 + radius * 4.5, 0.14)
         } else if kind == ProjectileKind::AcuBlast {
             (Color::srgb(0.32, 0.86, 1.0), 9_000_000.0, 110.0, 0.35)
         } else {
@@ -812,6 +824,105 @@ pub fn spawn_artillery_smoke_wisp(
             is_billboard: true,
             roll: pos.y * 0.2,
             spin: -0.6,
+        },
+    ));
+}
+
+/// Spawn a dense curling exhaust smoke & ember ribbon puff behind live missiles & strategic nukes!
+pub fn spawn_missile_trail_puff(
+    commands: &mut Commands,
+    assets: &VfxAssets,
+    active_count: &mut usize,
+    pos: Vec3,
+    is_nuke: bool,
+) {
+    if *active_count >= MAX_BILLBOARDS {
+        return;
+    }
+    *active_count += 1;
+    let seed = ((pos.x * 11.3 + pos.z * 23.7 + pos.y * 5.1) as i32).unsigned_abs();
+    let roll = (seed % 360) as f32 * 0.01745;
+    let (start_s, end_s, life) = if is_nuke {
+        (5.8, 22.0, 2.4)
+    } else {
+        (2.4, 8.8, 1.05)
+    };
+    commands.spawn((
+        Mesh3d(assets.quad_mesh.clone()),
+        MeshMaterial3d(assets.mat_smoke_trail.clone()),
+        Transform::from_translation(pos).with_scale(Vec3::splat(start_s)),
+        NotShadowCaster,
+        ExplosionFlash {
+            age: 0.0,
+            lifetime: life,
+            start_scale: start_s,
+            end_scale: end_s,
+            velocity: Vec3::new(((seed % 7) as f32 - 3.0) * 0.9, 2.8, ((seed % 5) as f32 - 2.0) * 0.9),
+            gravity: 0.0,
+            is_billboard: true,
+            roll,
+            spin: if is_nuke { 0.45 } else { 0.95 },
+        },
+    ));
+    if *active_count < MAX_BILLBOARDS {
+        *active_count += 1;
+        commands.spawn((
+            Mesh3d(assets.quad_mesh.clone()),
+            MeshMaterial3d(if is_nuke {
+                assets.mat_blast_nuke.clone()
+            } else {
+                assets.mat_blast_orange.clone()
+            }),
+            Transform::from_translation(pos).with_scale(Vec3::splat(start_s * 0.72)),
+            NotShadowCaster,
+            ExplosionFlash {
+                age: 0.0,
+                lifetime: if is_nuke { 0.24 } else { 0.14 },
+                start_scale: start_s * 0.72,
+                end_scale: start_s * 0.25,
+                velocity: Vec3::ZERO,
+                gravity: 0.0,
+                is_billboard: true,
+                roll,
+                spin: 1.6,
+            },
+        ));
+    }
+}
+
+/// Spawn glowing nanolathe weld/reclaim sparks right where a construction or reclaim beam touches its target!
+pub fn spawn_nano_spark_puff(
+    commands: &mut Commands,
+    assets: &VfxAssets,
+    active_count: &mut usize,
+    pos: Vec3,
+    is_reclaim: bool,
+) {
+    if *active_count >= MAX_BILLBOARDS {
+        return;
+    }
+    *active_count += 1;
+    let seed = ((pos.x * 19.7 + pos.z * 37.3 + pos.y * 13.1) as i32).unsigned_abs();
+    let ang = ((seed % 360) as f32) * 0.01745;
+    commands.spawn((
+        Mesh3d(assets.quad_mesh.clone()),
+        MeshMaterial3d(if is_reclaim {
+            assets.mat_blast_emerald.clone()
+        } else {
+            assets.mat_blast_cyan.clone()
+        }),
+        Transform::from_translation(pos + Vec3::Y * 2.2).with_scale(Vec3::splat(2.1)),
+        NotShadowCaster,
+        ExplosionFlash {
+            age: 0.0,
+            lifetime: 0.28,
+            start_scale: 2.1,
+            end_scale: 0.35,
+            velocity: Vec3::new(ang.cos() * 14.0, 12.0 + (seed % 9) as f32, ang.sin() * 14.0),
+            gravity: 34.0,
+            is_billboard: true,
+            roll: ang,
+            spin: 2.8,
         },
     ));
 }

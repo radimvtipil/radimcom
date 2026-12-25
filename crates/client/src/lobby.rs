@@ -201,12 +201,181 @@ pub struct LobbyState {
     pub graphics_quality: GraphicsQuality,
     pub applied_quality: GraphicsQuality,
     pub fps_cap: FpsCap,
+    pub ui_scale: f32,
     pub orbit_angle: f32,
     pub status_msg: Option<String>,
     pub browser_open: Option<ArchiveKind>,
 }
 
+const PRESET_PATH: &str = "radimcom_preset.ini";
+
 impl LobbyState {
+    pub fn save_preset_file(&self) -> Result<String, String> {
+        let ai_str = match self.ai_difficulty {
+            Some(AiDifficulty::Easy) => "easy",
+            Some(AiDifficulty::Normal) => "normal",
+            Some(AiDifficulty::Hard) => "hard",
+            None => "none",
+        };
+        let map_str = match self.map_preset {
+            MapPreset::QuadIsland => "quad",
+            MapPreset::NavalStraits => "straits",
+            MapPreset::HighlandGap => "gap",
+            MapPreset::TwinArchipelago => "archipelago",
+            MapPreset::CraterRing => "crater",
+            MapPreset::ProcContinents => "proc_continents",
+            MapPreset::ProcArchipelago => "proc_islands",
+            MapPreset::ProcCanyons => "proc_canyons",
+            MapPreset::ProcCrater => "proc_crater",
+        };
+        let biome_str = match self.biome {
+            BiomeTheme::Temperate => "temperate",
+            BiomeTheme::Volcanic => "volcanic",
+            BiomeTheme::Tundra => "tundra",
+            BiomeTheme::Desert => "desert",
+        };
+        let mode_str = match self.mode {
+            GameMode::Skirmish1v1 => "1v1",
+            GameMode::Skirmish2v2 => "2v2",
+            GameMode::FreeForAll4P => "ffa4",
+            GameMode::Skirmish4v4 => "4v4",
+            GameMode::FreeForAll8P => "ffa8",
+            GameMode::Survival => "survival",
+            GameMode::BattleShowcase => "battle",
+        };
+        let fac_str = match self.player_faction {
+            Faction::Uef => "uef",
+            Faction::Cybran => "cybran",
+            Faction::Aeon => "aeon",
+            Faction::Seraphim => "seraphim",
+        };
+        let content = format!(
+            "map={}\nseed={}\nbiome={}\nmode={}\nfaction={}\nai={}\nunit_cap={}\nres={}\nnbt={}\nbp2x={}\nweather={}\nfog={}\nquality={}\nfps={}\nui_scale={:.2}\n",
+            map_str,
+            self.map_seed,
+            biome_str,
+            mode_str,
+            fac_str,
+            ai_str,
+            self.unit_cap,
+            self.mods.resource_mult.income_mult(),
+            self.mods.nothing_but_time,
+            self.mods.build_power_2x,
+            self.weather_preset.label(),
+            self.fog_enabled,
+            match self.graphics_quality {
+                GraphicsQuality::Performance => "perf",
+                GraphicsQuality::High => "high",
+                GraphicsQuality::Ultra => "ultra",
+            },
+            match self.fps_cap {
+                FpsCap::Fps60 => "60",
+                FpsCap::Fps120 => "120",
+                FpsCap::Fps144 => "144",
+                FpsCap::MonitorVsync => "vsync",
+            },
+            self.ui_scale,
+        );
+        std::fs::write(PRESET_PATH, content).map_err(|e| e.to_string())?;
+        Ok(format!("Preset saved to {}.", PRESET_PATH))
+    }
+
+    pub fn load_preset_file(&mut self) -> Result<String, String> {
+        let raw = std::fs::read_to_string(PRESET_PATH).map_err(|e| e.to_string())?;
+        for line in raw.lines() {
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            let v = v.trim();
+            match k.trim() {
+                "map" => {
+                    if let Some(m) = MapPreset::from_str_opt(v) {
+                        self.map_preset = m;
+                    }
+                }
+                "seed" => {
+                    if let Ok(s) = v.parse::<u64>() {
+                        self.map_seed = s;
+                    }
+                }
+                "biome" => {
+                    if let Some(b) = BiomeTheme::from_str_opt(v) {
+                        self.biome = b;
+                    }
+                }
+                "mode" => {
+                    self.mode = match v {
+                        "1v1" => GameMode::Skirmish1v1,
+                        "2v2" => GameMode::Skirmish2v2,
+                        "ffa4" => GameMode::FreeForAll4P,
+                        "4v4" => GameMode::Skirmish4v4,
+                        "ffa8" => GameMode::FreeForAll8P,
+                        "survival" => GameMode::Survival,
+                        "battle" => GameMode::BattleShowcase,
+                        _ => self.mode,
+                    };
+                }
+                "faction" => {
+                    if let Some(f) = Faction::from_str_opt(v) {
+                        self.player_faction = f;
+                    }
+                }
+                "ai" => {
+                    self.ai_difficulty = if v == "none" {
+                        None
+                    } else {
+                        AiDifficulty::from_str_opt(v)
+                    };
+                }
+                "unit_cap" => {
+                    if let Ok(c) = v.parse::<usize>() {
+                        if matches!(c, 250 | 500 | 1000 | 2000) {
+                            self.unit_cap = c;
+                        }
+                    }
+                }
+                "res" => {
+                    if let Some(r) = ResourceMod::from_str_opt(v) {
+                        self.mods.resource_mult = r;
+                    }
+                }
+                "nbt" => self.mods.nothing_but_time = v == "true",
+                "bp2x" => self.mods.build_power_2x = v == "true",
+                "fog" => self.fog_enabled = v == "true",
+                "weather" => {
+                    let vl = v.to_ascii_lowercase();
+                    if vl.contains("night") {
+                        self.weather_preset = LightingPreset::Midnight;
+                    } else if vl.contains("storm") || vl.contains("dusk") {
+                        self.weather_preset = LightingPreset::StormyDusk;
+                    } else if vl.contains("sunset") || vl.contains("gold") {
+                        self.weather_preset = LightingPreset::GoldenHour;
+                    } else {
+                        self.weather_preset = LightingPreset::Noon;
+                    }
+                }
+                "quality" => {
+                    self.graphics_quality = match v {
+                        "perf" => GraphicsQuality::Performance,
+                        "ultra" => GraphicsQuality::Ultra,
+                        _ => GraphicsQuality::High,
+                    };
+                }
+                "fps" => {
+                    if let Some(f) = FpsCap::from_str_opt(v) {
+                        self.fps_cap = f;
+                    }
+                }
+                "ui_scale" => {
+                    if let Ok(s) = v.parse::<f32>() {
+                        self.ui_scale = s.clamp(0.85, 2.0);
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(format!("Preset loaded from {}.", PRESET_PATH))
+    }
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         start_in_lobby: bool,
@@ -243,6 +412,7 @@ impl LobbyState {
             // Start marked as High (matching `spawn_camera` defaults) so `--perf` applies on frame 1!
             applied_quality: GraphicsQuality::High,
             fps_cap,
+            ui_scale: 1.0,
             orbit_angle: 0.45,
             status_msg: None,
             browser_open: None,
@@ -320,6 +490,9 @@ pub enum LobbyButtonAction {
     SetFullscreen(bool),
     SetQuality(GraphicsQuality),
     SetFpsCap(FpsCap),
+    SetUiScale(u8),
+    SavePreset,
+    LoadPreset,
     OpenBrowser(ArchiveKind),
     LoadQuickSave,
     LaunchMatch,
@@ -570,6 +743,7 @@ pub fn setup_lobby_ui(mut commands: Commands, lobby: Res<LobbyState>) {
                         (LightingPreset::Noon, "Bright Noon"),
                         (LightingPreset::GoldenHour, "Golden Sunset"),
                         (LightingPreset::StormyDusk, "Stormy Dusk"),
+                        (LightingPreset::Midnight, "Starry Night"),
                     ] {
                         spawn_option_btn(row, label, LobbyButtonAction::SetWeather(preset));
                     }
@@ -612,6 +786,10 @@ pub fn setup_lobby_ui(mut commands: Commands, lobby: Res<LobbyState>) {
                         "Monitor VSync",
                         LobbyButtonAction::SetFpsCap(FpsCap::MonitorVsync),
                     );
+                    spawn_option_btn(row, "UI 1.0x", LobbyButtonAction::SetUiScale(100));
+                    spawn_option_btn(row, "UI 1.25x", LobbyButtonAction::SetUiScale(125));
+                    spawn_option_btn(row, "UI 1.5x", LobbyButtonAction::SetUiScale(150));
+                    spawn_option_btn(row, "UI 1.75x", LobbyButtonAction::SetUiScale(175));
                 });
 
                 // Row 5: Gameplay Mods (2x / 10x Resources, Nothing But Time, 2x Build Power!)
@@ -764,6 +942,50 @@ pub fn setup_lobby_ui(mut commands: Commands, lobby: Res<LobbyState>) {
                                                 TextColor(Color::WHITE),
                                             ));
                                         });
+                                    left_actions
+                                        .spawn((
+                                            Button,
+                                            Node {
+                                                padding: UiRect::axes(Val::Px(11.0), Val::Px(9.0)),
+                                                border: UiRect::all(Val::Px(1.8)),
+                                                ..default()
+                                            },
+                                            BackgroundColor(Color::srgba(0.18, 0.24, 0.36, 0.94)),
+                                            BorderColor(Color::srgba(0.55, 0.72, 0.96, 0.85)),
+                                            LobbyButtonAction::SavePreset,
+                                        ))
+                                        .with_children(|btn| {
+                                            btn.spawn((
+                                                Text::new("SAVE PRESET"),
+                                                TextFont {
+                                                    font_size: 12.5,
+                                                    ..default()
+                                                },
+                                                TextColor(Color::WHITE),
+                                            ));
+                                        });
+                                    left_actions
+                                        .spawn((
+                                            Button,
+                                            Node {
+                                                padding: UiRect::axes(Val::Px(11.0), Val::Px(9.0)),
+                                                border: UiRect::all(Val::Px(1.8)),
+                                                ..default()
+                                            },
+                                            BackgroundColor(Color::srgba(0.18, 0.24, 0.36, 0.94)),
+                                            BorderColor(Color::srgba(0.55, 0.72, 0.96, 0.85)),
+                                            LobbyButtonAction::LoadPreset,
+                                        ))
+                                        .with_children(|btn| {
+                                            btn.spawn((
+                                                Text::new("LOAD PRESET"),
+                                                TextFont {
+                                                    font_size: 12.5,
+                                                    ..default()
+                                                },
+                                                TextColor(Color::WHITE),
+                                            ));
+                                        });
                                 });
                             footer
                                 .spawn(Node {
@@ -893,6 +1115,7 @@ pub fn update_lobby_ui(
     keys: Res<ButtonInput<KeyCode>>,
     mut lobby: ResMut<LobbyState>,
     mut pacer: ResMut<FramePacer>,
+    mut ui_scale: ResMut<UiScale>,
     mut runner: ResMut<SimRunner>,
     mut sel: ResMut<SelectionState>,
     mut weather: ResMut<WeatherState>,
@@ -986,7 +1209,12 @@ pub fn update_lobby_ui(
             LobbyButtonAction::SetFullscreen(fs) => is_fullscreen == fs,
             LobbyButtonAction::SetQuality(q) => lobby.graphics_quality == q,
             LobbyButtonAction::SetFpsCap(c) => lobby.fps_cap == c && !pacer.uncapped_cli,
+            LobbyButtonAction::SetUiScale(pct) => {
+                (lobby.ui_scale * 100.0).round() as u8 == pct
+            }
             LobbyButtonAction::RollMapSeed
+            | LobbyButtonAction::SavePreset
+            | LobbyButtonAction::LoadPreset
             | LobbyButtonAction::OpenBrowser(_)
             | LobbyButtonAction::LoadQuickSave
             | LobbyButtonAction::LaunchMatch
@@ -1107,6 +1335,35 @@ pub fn update_lobby_ui(
                         win.present_mode = PresentMode::Fifo;
                     }
                 }
+                LobbyButtonAction::SetUiScale(pct) => {
+                    let s = pct as f32 / 100.0;
+                    lobby.ui_scale = s;
+                    ui_scale.0 = s;
+                    audio.play_ui(SfxKind::UiToggle, 0.42);
+                }
+                LobbyButtonAction::SavePreset => match lobby.save_preset_file() {
+                    Ok(msg) => {
+                        lobby.status_msg = Some(msg);
+                        audio.play_ui(SfxKind::UiToggle, 0.45);
+                    }
+                    Err(e) => {
+                        lobby.status_msg = Some(format!("Save preset failed: {}", e));
+                    }
+                },
+                LobbyButtonAction::LoadPreset => match lobby.load_preset_file() {
+                    Ok(msg) => {
+                        weather.preset = lobby.weather_preset;
+                        weather.biome = lobby.biome;
+                        weather.dirty = true;
+                        pacer.set_cap(lobby.fps_cap);
+                        ui_scale.0 = lobby.ui_scale;
+                        lobby.status_msg = Some(msg);
+                        audio.play_ui(SfxKind::UiToggle, 0.45);
+                    }
+                    Err(e) => {
+                        lobby.status_msg = Some(format!("Load preset failed: {}", e));
+                    }
+                },
                 LobbyButtonAction::OpenBrowser(kind) => {
                     lobby.browser_open = Some(kind);
                     lobby.status_msg = None;

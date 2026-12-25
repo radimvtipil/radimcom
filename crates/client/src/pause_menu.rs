@@ -31,6 +31,7 @@ pub enum PauseButtonAction {
     SetMusicVolume(u8),
     SetQuality(GraphicsQuality),
     SetFpsCap(FpsCap),
+    SetUiScale(u8),
     SetFullscreen(bool),
     SaveQuickSave,
     LoadQuickSave,
@@ -291,6 +292,10 @@ pub fn setup_pause_menu_ui(mut commands: Commands) {
                     );
                     spawn_option_btn(row, "Fullscreen", PauseButtonAction::SetFullscreen(true));
                     spawn_option_btn(row, "Windowed", PauseButtonAction::SetFullscreen(false));
+                    spawn_option_btn(row, "UI 1.0x", PauseButtonAction::SetUiScale(100));
+                    spawn_option_btn(row, "UI 1.25x", PauseButtonAction::SetUiScale(125));
+                    spawn_option_btn(row, "UI 1.5x", PauseButtonAction::SetUiScale(150));
+                    spawn_option_btn(row, "UI 1.75x", PauseButtonAction::SetUiScale(175));
                 });
 
                 // Save / Load & Replay Controls Row
@@ -460,6 +465,7 @@ pub fn update_pause_menu_ui(
     mut pause: ResMut<PauseMenuState>,
     mut lobby: ResMut<LobbyState>,
     mut pacer: ResMut<FramePacer>,
+    mut ui_scale: ResMut<UiScale>,
     mut runner: ResMut<SimRunner>,
     mut sel: ResMut<SelectionState>,
     build_state: Res<BuildPlacementState>,
@@ -558,6 +564,9 @@ pub fn update_pause_menu_ui(
             PauseButtonAction::SetMusicVolume(pct) => cur_music_pct == pct,
             PauseButtonAction::SetQuality(q) => lobby.graphics_quality == q,
             PauseButtonAction::SetFpsCap(c) => lobby.fps_cap == c && !pacer.uncapped_cli,
+            PauseButtonAction::SetUiScale(pct) => {
+                (lobby.ui_scale * 100.0).round() as u8 == pct
+            }
             PauseButtonAction::SetFullscreen(fs) => is_fullscreen == fs,
             _ => false,
         };
@@ -598,6 +607,13 @@ pub fn update_pause_menu_ui(
                         win.present_mode = PresentMode::Fifo;
                     }
                     pause.status_msg = Some(format!("Frame pacing updated ({:?}).", cap));
+                }
+                PauseButtonAction::SetUiScale(pct) => {
+                    let s = pct as f32 / 100.0;
+                    lobby.ui_scale = s;
+                    ui_scale.0 = s;
+                    audio.play_ui(SfxKind::UiToggle, 0.42);
+                    pause.status_msg = Some(format!("UI scale set to {:.2}x.", s));
                 }
                 PauseButtonAction::SetFullscreen(fs) => {
                     if let Ok(mut win) = windows.get_single_mut() {
@@ -702,6 +718,7 @@ pub fn update_pause_menu_ui(
             PauseButtonAction::SetVolume(_)
                 | PauseButtonAction::SetQuality(_)
                 | PauseButtonAction::SetFpsCap(_)
+                | PauseButtonAction::SetUiScale(_)
                 | PauseButtonAction::SetFullscreen(_)
         ) {
             if is_toggle_selected {

@@ -54,9 +54,11 @@ pub enum SfxKind {
     OrderConfirmCybran = 34,
     OrderConfirmAeon = 35,
     OrderConfirmSeraphim = 36,
+    WaveHorn = 37,
+    UiToggle = 38,
 }
 
-const SFX_COUNT: usize = 37;
+const SFX_COUNT: usize = 39;
 
 struct PlayRequest {
     kind: SfxKind,
@@ -79,6 +81,8 @@ pub struct AudioEngine {
     music_faction: Arc<AtomicU8>,
     music_mood: Arc<AtomicU8>,
     music_paused: Arc<AtomicBool>,
+    ambient_rumble: Arc<AtomicU32>,
+    ambient_base_hum: Arc<AtomicU32>,
     last_trigger: [Option<Instant>; SFX_COUNT],
 }
 
@@ -92,6 +96,8 @@ impl AudioEngine {
         let music_faction = Arc::new(AtomicU8::new(Faction::Uef as u8));
         let music_mood = Arc::new(AtomicU8::new(MusicMood::Lobby as u8));
         let music_paused = Arc::new(AtomicBool::new(false));
+        let ambient_rumble = Arc::new(AtomicU32::new(0.0f32.to_bits()));
+        let ambient_base_hum = Arc::new(AtomicU32::new(0.0f32.to_bits()));
         let (tx, rx) = mpsc::channel::<PlayRequest>();
 
         // Try spawning a single persistent PipeWire (`pw-play`) or PulseAudio (`paplay`) raw PCM sink.
@@ -138,12 +144,20 @@ impl AudioEngine {
                     let m_fac_clone = Arc::clone(&music_faction);
                     let m_mood_clone = Arc::clone(&music_mood);
                     let m_pause_clone = Arc::clone(&music_paused);
+                    let amb_rumble_clone = Arc::clone(&ambient_rumble);
+                    let amb_hum_clone = Arc::clone(&ambient_base_hum);
                     std::thread::Builder::new()
                         .name("radimcom-audio-mixer".into())
                         .spawn(move || {
                             let bank = build_sfx_bank();
                             let mut music = AdaptiveMusicSynth::new(SAMPLE_RATE);
                             let mut sfx_duck = 1.0f32;
+                            let mut amb_rng = NoiseRng(0xA1B2_C3D4);
+                            let mut amb_lp = 0.0f32;
+                            let mut amb_lp2 = 0.0f32;
+                            let mut amb_phase = 0.0f32;
+                            let mut amb_rumble_smooth = 0.0f32;
+                            let mut amb_hum_smooth = 0.0f32;
                             let mut voices: Vec<(usize, usize, f32, f32)> =
                                 Vec::with_capacity(MAX_VOICES);
                             let mut pcm_bytes = vec![0u8; CHUNK_FRAMES * 4];
@@ -175,6 +189,10 @@ impl AudioEngine {
                                 } else {
                                     1.0
                                 };
+                                let rumble_tgt =
+                                    f32::from_bits(amb_rumble_clone.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+                                let hum_tgt =
+                                    f32::from_bits(amb_hum_clone.load(Ordering::Relaxed)).clamp(0.0, 1.0);
 
                                 for f in 0..CHUNK_FRAMES {
                                     let mut sfx_l = 0.0f32;
@@ -211,8 +229,30 @@ impl AudioEngine {
                                     };
                                     let (mus_l, mus_r) = music.next_frame(m_fac, m_mood, m_int, music_gain);
 
-                                    let left = sfx_l + mus_l;
-                                    let right = sfx_r + mus_r;
+                                    // Gentle spatial battlefield ambience bed: distant artillery rumble + industrial/shield hum!
+                                    amb_rumble_smooth += (rumble_tgt - amb_rumble_smooth) * 0.00012;
+                                    amb_hum_smooth += (hum_tgt - amb_hum_smooth) * 0.00015;
+                                    let (amb_l, amb_r) = if is_muted || master_vol <= 0.001 {
+                                        (0.0, 0.0)
+                                    } else {
+                                        let n = amb_rng.next_f32();
+                                        amb_lp = amb_lp * 0.992 + n * 0.008;
+                                        amb_lp2 = amb_lp2 * 0.985 + amb_lp * 0.015;
+                                        amb_phase += std::f32::consts::TAU / SAMPLE_RATE as f32;
+                                        if amb_phase > std::f32::consts::TAU * 64.0 {
+                                            amb_phase -= std::f32::consts::TAU * 64.0;
+                                        }
+                                        let rumble_swell = 0.72 + 0.28 * (amb_phase * 0.28).sin();
+                                        let rumble = amb_lp2 * amb_rumble_smooth * rumble_swell * 0.42;
+                                        let hum_wave = (amb_phase * 55.0).sin() * 0.55
+                                            + (amb_phase * 110.2).sin() * 0.25
+                                            + (amb_phase * 82.4).sin() * 0.14;
+                                        let hum = hum_wave * amb_hum_smooth * 0.032 * pause_mul;
+                                        (rumble + hum * 0.96, rumble * 0.94 + hum * 1.04)
+                                    };
+
+                                    let left = sfx_l + mus_l + amb_l;
+                                    let right = sfx_r + mus_r + amb_r;
 
                                     // Smooth soft-clipping (`tanh`) keeps loud 200v200 battles + soundtrack clean!
                                     let l_i16 =
@@ -254,6 +294,8 @@ impl AudioEngine {
             music_faction,
             music_mood,
             music_paused,
+            ambient_rumble,
+            ambient_base_hum,
             last_trigger: [None; SFX_COUNT],
         }
     }
@@ -308,6 +350,14 @@ impl AudioEngine {
         self.music_intensity
             .store(intensity.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
         self.music_paused.store(paused, Ordering::Relaxed);
+    }
+
+    /// Update continuous spatial battlefield ambience levels (`0.0..=1.0`).
+    pub fn set_ambience(&self, combat_rumble: f32, base_hum: f32) {
+        self.ambient_rumble
+            .store(combat_rumble.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
+        self.ambient_base_hum
+            .store(base_hum.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
     pub fn is_available(&self) -> bool {
@@ -954,6 +1004,29 @@ fn build_sfx_bank() -> Vec<Vec<f32>> {
         })
         .collect();
 
+    // 37: Survival Wave Brass War-Horn (deep resonant dramatic fifth swell, 0.85s)
+    let wave_horn: Vec<f32> = (0..(sr * 0.85) as usize)
+        .map(|i| {
+            let t = i as f32 / sr;
+            let env = (1.0 - (-t * 14.0).exp()) * (-t * 2.4).exp();
+            let b1 = (std::f32::consts::TAU * 98.0 * t).sin() * 0.56;
+            let b2 = (std::f32::consts::TAU * 146.83 * t).sin() * 0.36;
+            let b3 = (std::f32::consts::TAU * 196.0 * t).sin() * 0.22;
+            let grit = (std::f32::consts::TAU * 293.66 * t).sin() * 0.14;
+            (b1 + b2 + b3 + grit) * env * 0.72
+        })
+        .collect();
+
+    // 38: Crisp UI Setting Toggle Switch Tick (0.045s)
+    let ui_toggle: Vec<f32> = (0..(sr * 0.045) as usize)
+        .map(|i| {
+            let t = i as f32 / sr;
+            let env = (1.0 - (-t * 320.0).exp()) * (-t * 85.0).exp();
+            let f = 1080.0 - 380.0 * (t / 0.045);
+            (std::f32::consts::TAU * f * t).sin() * env * 0.26
+        })
+        .collect();
+
     vec![
         plasma,
         shell,
@@ -992,5 +1065,7 @@ fn build_sfx_bank() -> Vec<Vec<f32>> {
         order_confirm_cybran,
         order_confirm_aeon,
         order_confirm_seraphim,
+        wave_horn,
+        ui_toggle,
     ]
 }

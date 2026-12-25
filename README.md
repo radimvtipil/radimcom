@@ -10,17 +10,21 @@ A modern, multi-threaded, deterministic large-scale RTS built in **Rust + Bevy 0
 
 ## Screenshots
 
-| **Skirmish Lobby (Live 3D Backdrop)** | **4-AI Hard FFA Strategic Zoom & POV Bar** |
+| **Skirmish Lobby (Live 3D Backdrop, Presets & 4K UI Scale)** | **400-Unit Combined-Arms Clash (3D Shockwaves & Debris)** |
 | :---: | :---: |
-| ![Skirmish Lobby](docs/screenshots/lobby.jpg) | ![Strategic Zoom & Spectator POV Bar](docs/screenshots/spectator_strategic.jpg) |
+| ![Skirmish Lobby](docs/screenshots/lobby.jpg) | ![Combined-Arms Battle](docs/screenshots/battle_temperate.jpg) |
 
-| **Volcanic Lava Naval Straits Battle** | **Height-Aware Coastal Water, Surf Foam & PBR Armor** |
+| **Starry Night Battle (`Midnight` + HDR Beams)** | **Volcanic Lava Battle & Ash Embers** |
 | :---: | :---: |
-| ![Volcanic Lava Battle](docs/screenshots/battle_volcanic.jpg) | ![Coastal Straits & Surf Foam](docs/screenshots/coastal_straits.jpg) |
+| ![Starry Night Battle](docs/screenshots/battle_night.jpg) | ![Volcanic Lava Battle](docs/screenshots/battle_volcanic.jpg) |
 
-| **Arctic Tundra (Snow Pines & Ice Floes)** | **Desert Mesa (Saguaros, Acacias & Oasis)** |
+| **Coastal Straits, Surf Foam & PBR Armor** | **Arctic Tundra (Snow Pines & Ice Floes)** |
 | :---: | :---: |
-| ![Arctic Tundra Biome](docs/screenshots/biome_tundra.jpg) | ![Desert Mesa Biome](docs/screenshots/biome_desert.jpg) |
+| ![Coastal Straits & Surf Foam](docs/screenshots/coastal_straits.jpg) | ![Arctic Tundra Biome](docs/screenshots/biome_tundra.jpg) |
+
+| **Desert Mesa (Saguaros, Acacias & Oasis)** | **4-AI Hard FFA Strategic Zoom & POV Bar** |
+| :---: | :---: |
+| ![Desert Mesa Biome](docs/screenshots/biome_desert.jpg) | ![Strategic Zoom & Spectator POV Bar](docs/screenshots/spectator_strategic.jpg) |
 
 ## Highlights
 - **4 Complete Factions (T1–T4 Experimentals) with Custom PBR Armor:** **UEF**, **Cybran Nation**, **Aeon Illuminate**, and **Seraphim** — each with distinct T1–T4 3D silhouettes, procedural per-faction PBR armor textures (Albedo, Scharr Normal Maps, Metallic/Roughness & animated Fresnel/circuitry shaders), unique traits (Radar Stealth, Shields, Auto-Regen, 16 Experimentals), and per-faction weapon/UI audio signatures.
@@ -28,11 +32,13 @@ A modern, multi-threaded, deterministic large-scale RTS built in **Rust + Bevy 0
 - **Deep Classic SupCom Macro & Late-Game Mechanics:**
   - Full **Adjacency Economy Bonuses** (`MassStorage`, `EnergyStorage`, `PowerGenerator`/`HydroPlant`) with live color-coded link beams.
   - **Overlapping Shield Sharing** across adjacent allied shield domes.
-  - **Cinematic 3D Combat VFX & Grounding:** Volumetric 3D expanding shockwave rings, thick glowing 3D HDR beam cylinders (`Microwave`, `Phason`, `Death Storm`, `TMD`/`SMD`), tumbling armor debris chunks, feathered ground contact shadows under every unit/building/aircraft, persistent tank tread tracks, and mass-scaled charred wrecks.
+  - **Cinematic 3D Combat VFX & Grounding:** Volumetric 3D expanding shockwave rings, thick glowing 3D HDR beam cylinders (`Microwave`, `Phason`, `Death Storm`, `TMD`/`SMD`), tumbling armor debris chunks, curling **missile & strategic-nuke smoke trails**, **nanolathe contact spark bursts**, **heavy muzzle flash PointLights**, feathered ground contact shadows under every unit/building/aircraft, persistent tank tread tracks, and mass-scaled charred wrecks.
+  - **Sky Presets & Day-Night Cycle:** `Bright Noon`, `Golden Sunset`, `Stormy Dusk` (with forked lightning & thunder), and **`Starry Night` (`Midnight`)** with twinkling zenith stars, boosted HDR night glow & optional **`[Shift+F6]` Auto Day-Night Cycle**.
   - **ACU Enhancements** (`[H]/[J]/[K]/[L]/[V]`) & **SACU Specialization Presets** (`RAS Eco`, `Combat+Shield`, `Rapid Engineer`).
   - **6 Base Build Templates (`[TMPL]`)**, **Air Transport Auto-Ferry (`[Y]`)** with **Factory-to-Ferry Auto-Feed**, **Factory Pause (`[P]`)**, live **Build ETA / Drain Tooltips**, **T4 & Nuke Construction Tracker**, and floating **`+Mass` Reclaim Popups**.
 - **AI Personalities & 12-Wave Survival Defense:** Balanced, Rush, Turtle, Air Supremacy, and Experimental Rush AI personalities, Spectator All-AI mode, and 12-wave escalating Survival mode.
-- **Zero-Dependency Procedural Stereo Audio & Adaptive Soundtrack:** Streams live through PipeWire/PulseAudio with per-faction weapon SFX and a **5-layer adaptive battle soundtrack** (`Calm → Skirmish → Battle → Climax`) with faction musical themes and automatic SFX ducking.
+- **Zero-Dependency Procedural Stereo Audio & Adaptive Soundtrack:** Streams live through PipeWire/PulseAudio with per-faction weapon SFX, **spatial ambient battlefield soundscape** (distant artillery rumble & industrial/shield hum), Survival Wave brass war-horn, and a **5-layer adaptive battle soundtrack** (`Calm -> Skirmish -> Battle -> Climax`) with faction musical themes and automatic SFX ducking.
+- **4K Desktop QoL & Saved Lobby Presets:** Live **`UI 1.0x / 1.25x / 1.5x / 1.75x` scaling**, FPS cap / Monitor VSync selector, and one-click **`SAVE PRESET` / `LOAD PRESET`** (`radimcom_preset.ini`) right in the Lobby.
 - **Deterministic Engine, Replay Bar & Fog-of-War POV Switcher:** Fixed-point (`Q48.16`) 10 Hz simulation (`sim_core`), Quick-Save / Quick-Load (`F9`), Replay Viewer (`F5`) with live timeline progress, `0.5x–16x` speed presets, `+30s` skip, instant restart, per-player Fog-of-War POV switcher (available in both Replay & Spectator modes!), and Post-Match Score Screen & Timeline Graphs.
 
 ## Workspace Layout
@@ -48,7 +54,8 @@ cargo run --release                           # Launch Radim Commander Lobby (60
 cargo run --release -- --ffa hard --spectate  # Instant 4-AI Hard FFA Spectator War
 cargo run --release -- --survival normal      # Instant 12-Wave Survival Defense
 cargo run --release -- --map crater --biome lava --seed 42
-cargo test --workspace                        # Run all 48 deterministic & audio tests
+cargo run --release -- --weather night --ultra --ui-scale 1.25
+cargo test --workspace                        # Run all 50 deterministic, glTF & audio tests
 ```
 
 ## Key Controls
@@ -64,7 +71,7 @@ cargo test --workspace                        # Run all 48 deterministic & audio
 | **`H` / `J` / `K` / `L` / `V`** | ACU Enhancements (`H/J/K` also install SACU Presets when SACUs selected) |
 | **`Z` / `P` / `T` / `U` / `Y`** | Cycle Build Tier Tabs / Pause Factory (or Patrol) / Repeat / Upgrade / Auto-Ferry |
 | **`Backspace`** | Jump camera to latest Tactical Alert ping (Nuke, Base/ACU Attack, T4, Wave) |
-| **`F2` / `F3` / `F6` / `F7` / `M`** | Fog of War / Radar Rings / Weather / Adaptive Music Toggle / Mute Audio |
+| **`F2` / `F3` / `F6` / `Shift+F6` / `F7` / `M`** | Fog of War / Radar Rings / Weather (`Noon`–`Night`) / Auto Day-Night Cycle / Music / Mute |
 | **`F5` / `F9` / `F10` / `F11` / `F12`** | Save Replay / QuickSave / Lobby / Fullscreen / Save Screenshot |
 | **`Space` / `+` / `-`** | Pause / Simspeed (up to 8x live, 16x in Replay Viewer) |
 

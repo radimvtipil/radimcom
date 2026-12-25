@@ -25,9 +25,9 @@ use crate::terrain_mesh::{
 };
 use crate::vfx::{
     spawn_3d_flash, spawn_3d_shockwave_ring, spawn_artillery_smoke_wisp, spawn_damaged_unit_smoke,
-    spawn_debris_chunks, spawn_dust_puff, spawn_jet_afterburner_puff, spawn_naval_bow_wake,
-    spawn_strategic_nuke_detonation, spawn_water_splash, spawn_wreck_smoke_puff, ExplosionFlash,
-    ExplosionLight, VfxAssets,
+    spawn_debris_chunks, spawn_dust_puff, spawn_jet_afterburner_puff, spawn_missile_trail_puff,
+    spawn_nano_spark_puff, spawn_naval_bow_wake, spawn_strategic_nuke_detonation,
+    spawn_water_splash, spawn_wreck_smoke_puff, ExplosionFlash, ExplosionLight, VfxAssets,
 };
 use crate::weather::{LightingPreset, PrimarySunLight, RimFillLight, WeatherState};
 use bevy::image::ImageSampler;
@@ -1154,6 +1154,8 @@ pub fn setup_scene(
         lightning_cooldown: 5.0,
         thunder_delay: 0.0,
         bolt_seed: 0.0,
+        auto_cycle: false,
+        cycle_phase: 0.0,
     });
 
     spawn_deposit_meshes(
@@ -1731,7 +1733,7 @@ pub fn step_simulation(
                 TacticalAlertKind::SurvivalWave => {
                     let wave = al.team as u32;
                     let title = SurvivalState::wave_title(wave);
-                    audio.play_ui(SfxKind::AlertExperimental, 0.88);
+                    audio.play_ui(SfxKind::WaveHorn, 0.92);
                     minimap.push_ping(
                         xz,
                         [255, 138, 48],
@@ -2035,10 +2037,23 @@ pub fn step_simulation(
                 if trails >= 6 {
                     break;
                 }
-                if matches!(
-                    p.kind,
-                    ProjectileKind::Artillery | ProjectileKind::Missile | ProjectileKind::StrategicNuke
-                ) {
+                if matches!(p.kind, ProjectileKind::Missile | ProjectileKind::StrategicNuke) {
+                    let visible = !fog_on
+                        || p.team == viewer
+                        || p.kind == ProjectileKind::StrategicNuke
+                        || world.intels[viewer_usize].classify_pos(Vec2Fx::from_f32(p.pos[0], p.pos[2]))
+                            != IntelState::Hidden;
+                    if visible {
+                        spawn_missile_trail_puff(
+                            &mut commands,
+                            &vfx,
+                            &mut active_flashes,
+                            Vec3::from_array(p.pos),
+                            p.kind == ProjectileKind::StrategicNuke,
+                        );
+                        trails += 1;
+                    }
+                } else if p.kind == ProjectileKind::Artillery {
                     let visible = !fog_on
                         || p.team == viewer
                         || world.intels[viewer_usize].classify_pos(Vec2Fx::from_f32(p.pos[0], p.pos[2]))
@@ -2068,6 +2083,33 @@ pub fn step_simulation(
                             1.55,
                         );
                         trails += 1;
+                    }
+                }
+            }
+        }
+
+        // Emit subtle nanolathe weld/reclaim spark bursts at active build & reclaim beam contact points!
+        if cam_dist < StrategicCamera::ICON_LOD_DISTANCE && world.tick % 4 == 0 {
+            let mut nano_sparks = 0usize;
+            for u in snapshot.iter() {
+                if nano_sparks >= 6 * vfx_mult {
+                    break;
+                }
+                if let Some((target_pos, bkind)) = u.beam {
+                    if matches!(bkind, BeamKind::Build | BeamKind::Reclaim | BeamKind::Repair)
+                        && (!fog_on || world.are_allies(viewer, u.team) || u.intel == IntelState::Visible)
+                    {
+                        let d_cam = Vec2::new(target_pos[0] - cam_focus.x, target_pos[2] - cam_focus.y).length();
+                        if d_cam < 950.0 {
+                            spawn_nano_spark_puff(
+                                &mut commands,
+                                &vfx,
+                                &mut active_flashes,
+                                Vec3::from_array(target_pos),
+                                bkind == BeamKind::Reclaim,
+                            );
+                            nano_sparks += 1;
+                        }
                     }
                 }
             }
@@ -3497,10 +3539,11 @@ pub fn draw_tactical_overlays(
     let use_icons = cam.distance >= StrategicCamera::ICON_LOD_DISTANCE;
     let viewer = runner.viewer_team();
     let intel0 = &runner.world.intels[viewer as usize];
-    let night_boost = if weather.preset == LightingPreset::StormyDusk {
-        1.42f32
-    } else {
-        1.0f32
+    let night_boost = match weather.preset {
+        LightingPreset::Midnight => 2.15f32,
+        LightingPreset::StormyDusk => 1.48f32,
+        LightingPreset::GoldenHour => 1.15f32,
+        LightingPreset::Noon => 1.0f32,
     };
     let pulse = 0.78 + 0.22 * (time.elapsed_secs() * 5.0).sin();
 
@@ -4293,6 +4336,7 @@ pub fn update_adaptive_music(
     if lobby.in_lobby {
         *smooth_intensity += (0.16 - *smooth_intensity) * (dt * 1.5).min(1.0);
         audio.set_music_state(faction, MusicMood::Lobby, *smooth_intensity, false);
+        audio.set_ambience(0.0, 0.0);
         return;
     }
 
@@ -4305,6 +4349,7 @@ pub fn update_adaptive_music(
         let tgt = if mood == MusicMood::Victory { 0.34 } else { 0.04 };
         *smooth_intensity += (tgt - *smooth_intensity) * (dt * 1.2).min(1.0);
         audio.set_music_state(faction, mood, *smooth_intensity, pause.open);
+        audio.set_ambience(0.0, 0.0);
         return;
     }
 
@@ -4340,12 +4385,26 @@ pub fn update_adaptive_music(
     // Responsive rise into battle, gentle lingering cool-down after clashes subside.
     let rate = if target > *smooth_intensity { 0.95 } else { 0.24 };
     *smooth_intensity += (target - *smooth_intensity) * (dt * rate).min(1.0);
-    audio.set_music_state(
-        faction,
-        MusicMood::Match,
-        *smooth_intensity,
-        pause.open || runner.paused,
-    );
+    let paused_any = pause.open || runner.paused;
+    audio.set_music_state(faction, MusicMood::Match, *smooth_intensity, paused_any);
+    // Live spatial ambient soundscape: distant artillery rumble scales with live battle intensity;
+    // subtle industrial hum rises when structures/shields are online!
+    let active_structures = runner
+        .snapshot
+        .iter()
+        .filter(|u| u.kind.is_factory() || u.shield_active)
+        .count();
+    let base_hum = if paused_any {
+        0.0
+    } else {
+        (active_structures as f32 / 8.0).clamp(0.0, 1.0)
+    };
+    let combat_rumble = if paused_any {
+        0.0
+    } else {
+        (*smooth_intensity * 0.85).clamp(0.0, 1.0)
+    };
+    audio.set_ambience(combat_rumble, base_hum);
 }
 
 /// Project active floating `+Mass` / `+Energy` reclaim callouts to crisp fading screen-space labels!

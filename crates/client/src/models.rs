@@ -2931,6 +2931,21 @@ pub fn build_unit_mesh(kind: UnitKind, team: TeamId, faction: Faction) -> Mesh {
             b.add_tapered_box(Vec3::new(0.0, 8.2, -10.5), Vec2::new(24.0, 9.6), Vec2::new(20.0, 7.2), 7.8, Vec2::ZERO, p.secondary);
             b.add_box(Vec3::new(0.0, 12.6, -6.2), Vec3::new(14.0, 2.2, 0.9), p.glow);
             b.add_cylinder(Vec3::new(0.0, 16.0, -10.5), 3.6, 2.2, 4.2, 10, p.glow);
+            // Extra armored glacis plate, twin rear exhaust heat-sinks & flanking shield capacitor pylons!
+            b.add_tapered_box(Vec3::new(0.0, 4.4, 15.8), Vec2::new(16.0, 4.2), Vec2::new(12.2, 2.8), 3.8, Vec2::new(0.0, -1.0), p.trim);
+            b.add_box(Vec3::new(0.0, 6.8, 17.6), Vec3::new(8.2, 0.85, 0.7), p.glow);
+            for side in [-1.0f32, 1.0] {
+                b.add_box(Vec3::new(side * 10.8, 11.4, -14.2), Vec3::new(3.2, 6.4, 3.2), p.dark);
+                b.add_box(Vec3::new(side * 10.8, 14.8, -14.2), Vec3::new(2.0, 1.2, 2.0), amber_glow);
+                b.add_cylinder(Vec3::new(side * 7.6, 15.2, -9.8), 1.5, 1.0, 3.2, 8, p.steel);
+                b.add_cylinder(Vec3::new(side * 7.6, 18.4, -9.8), 1.1, 1.1, 0.9, 8, p.glow);
+                b.add_rotated_box(
+                    Vec3::new(side * 14.8, 5.2, 0.0),
+                    Vec2::new(1.8, 22.0).extend(2.4).xzy(),
+                    Quat::from_rotation_z(-side * 0.35),
+                    p.trim,
+                );
+            }
             // 4 raised armored turret sponsons on the outer deck!
             for (sx, sz) in [(-1.0f32, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
                 b.add_cylinder(Vec3::new(sx * 10.6, 8.0, sz * 8.4), 3.8, 3.4, 1.8, 8, p.steel);
@@ -3216,7 +3231,16 @@ pub fn build_unit_mesh(kind: UnitKind, team: TeamId, faction: Faction) -> Mesh {
             // Forward mandibles flanking the Microwave Laser emitter!
             for side in [-1.0f32, 1.0] {
                 b.add_tapered_box(Vec3::new(side * 6.5, 6.8, 12.2), Vec2::new(3.4, 8.2), Vec2::new(1.4, 4.0), 2.8, Vec2::new(-side * 1.2, 2.5), p.trim);
+                // Faceted crimson heat-sink vents & lateral flank armor skirts!
+                b.add_box(Vec3::new(side * 8.6, 8.4, -2.0), Vec3::new(1.6, 2.2, 11.4), p.dark);
+                b.add_box(Vec3::new(side * 9.4, 8.5, -2.0), Vec3::new(0.45, 0.75, 9.6), p.glow);
+                b.add_cylinder(Vec3::new(side * 11.2, 5.4, 0.0), 2.8, 2.4, 2.8, 6, p.steel);
+                b.add_cylinder(Vec3::new(side * 10.2, 5.4, 6.8), 2.6, 2.2, 2.6, 6, p.steel);
+                b.add_cylinder(Vec3::new(side * 10.2, 5.4, -6.8), 2.6, 2.2, 2.6, 6, p.steel);
             }
+            // Armored dorsal spine ridge + forward optic crown!
+            b.add_tapered_box(Vec3::new(0.0, 10.8, 3.0), Vec2::new(4.2, 13.5), Vec2::new(2.2, 9.5), 1.8, Vec2::ZERO, p.trim);
+            b.add_box(Vec3::new(0.0, 9.6, 10.2), Vec3::new(5.6, 1.1, 1.2), p.glow);
         }
         UnitKind::Megalith => {
             // Cybran Megalith T4 Experimental Armored Crab Dreadnought: colossal mobile factory hull (6 animated crab legs mounted dynamically!)
@@ -3280,12 +3304,28 @@ pub fn build_unit_mesh(kind: UnitKind, team: TeamId, faction: Faction) -> Mesh {
                     Quat::from_rotation_z(side * 0.25),
                     p.trim,
                 );
+                // Recessed emerald pauldron jewel + upper armored arch crest!
+                b.add_box(Vec3::new(side * 13.6, 27.6, 2.8), Vec3::new(2.4, 1.4, 3.4), p.glow);
+                b.add_rotated_box(
+                    Vec3::new(side * 9.8, 29.8, -1.2),
+                    Vec3::new(5.2, 2.2, 7.6),
+                    Quat::from_rotation_z(side * 0.42),
+                    p.secondary,
+                );
                 // Upper arm + armored forearm + glowing emerald tractor claw!
                 b.add_tapered_box(Vec3::new(side * 12.6, 18.0, 0.8), Vec2::new(4.4, 4.8), Vec2::new(5.2, 5.4), 7.6, Vec2::ZERO, p.primary);
                 b.add_tapered_box(Vec3::new(side * 12.8, 12.6, 4.2), Vec2::new(4.2, 8.4), Vec2::new(3.6, 7.0), 5.2, Vec2::ZERO, p.secondary);
                 b.add_box(Vec3::new(side * 12.8, 14.6, 8.8), Vec3::new(2.8, 2.8, 2.2), p.glow);
+                // Armored hip skirt tassets framing waist silhouette!
+                b.add_rotated_box(
+                    Vec3::new(side * 7.4, 14.6, 1.4),
+                    Vec3::new(2.8, 5.6, 7.4),
+                    Quat::from_rotation_z(-side * 0.16),
+                    p.trim,
+                );
             }
-            // Iconic golden halo wing-crest rising behind shoulders!
+            // Sculpted emerald collar crest + golden back reactor ring!
+            b.add_cylinder(Vec3::new(0.0, 27.8, -1.2), 7.8, 6.2, 2.2, 10, p.primary);
             b.add_tapered_box(Vec3::new(0.0, 28.0, -5.2), Vec2::new(15.0, 3.0), Vec2::new(9.0, 2.0), 7.2, Vec2::ZERO, p.trim);
             b.add_box(Vec3::new(0.0, 32.2, -4.6), Vec3::new(8.4, 1.6, 1.2), p.glow);
         }
@@ -3359,10 +3399,25 @@ pub fn build_unit_mesh(kind: UnitKind, team: TeamId, faction: Faction) -> Mesh {
                     Quat::from_rotation_z(side * 0.46) * Quat::from_rotation_y(-side * 0.24),
                     p.trim,
                 );
+                // Secondary lower alien wing-blades + glowing cyan shoulder node orbs!
+                b.add_rotated_box(
+                    Vec3::new(side * 11.4, 23.0, -5.2),
+                    Vec3::new(11.0, 2.2, 5.4),
+                    Quat::from_rotation_z(side * 0.28) * Quat::from_rotation_y(-side * 0.30),
+                    p.primary,
+                );
+                b.add_cylinder(Vec3::new(side * 9.8, 26.8, 2.8), 1.9, 1.5, 1.8, 8, cyan_glow);
                 b.add_box(Vec3::new(side * 13.5, 29.0, -2.5), Vec3::new(8.5, 1.2, 1.8), p.glow);
                 b.add_tapered_box(Vec3::new(side * 12.2, 16.5, 1.0), Vec2::new(4.2, 4.6), Vec2::new(5.0, 5.2), 7.8, Vec2::ZERO, p.primary);
                 b.add_tube(Vec3::new(side * 12.4, 16.2, 3.6), Vec3::new(side * 12.4, 15.8, 16.8), 1.65, 1.15, 8, p.barrel);
                 b.add_cylinder(Vec3::new(side * 12.4, 15.8, 17.2), 1.4, 1.4, 1.4, 8, p.glow);
+                // Ornate waist tasset plates grounding the giant silhouette!
+                b.add_rotated_box(
+                    Vec3::new(side * 7.0, 14.0, 1.2),
+                    Vec3::new(2.6, 5.8, 7.0),
+                    Quat::from_rotation_z(-side * 0.20),
+                    p.trim,
+                );
             }
         }
         UnitKind::Ahwassa => {
